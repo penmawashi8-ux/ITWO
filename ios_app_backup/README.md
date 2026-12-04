@@ -16,6 +16,13 @@ Mac は `pip3 install -r requirements.txt` → `python3 app_backup.py`。
 
 暗号化バックアップはパスワードを聞かれます。
 
+### 選んだアプリだけのバックアップにする
+上の欄に Bundle ID（例: `jp.naver.line`）をカンマ区切りで入れてから ① を押すと、バックアップ後に指定アプリ以外のデータを削除します。
+- iPhone からは全データが送られるので、**時間は全体バックアップと同じ**です（PC の容量だけ節約）。
+- 入れた文字を含むアプリ領域が残ります。共有グループ（`group.〜`）の名前が違うアプリは、② で一覧を見てその名前も入れてください。
+- **既存のバックアップと同じフォルダを選ばないでください**（そちらも削られます）。
+- Bundle ID は、一度全体バックアップを取って ② の一覧で確認できます。
+
 ## 注意
 - **アプリ単位で iPhone に戻すことはできません。** iOS の制約で、戻すのはバックアップ全体の復元だけです。書き出したデータは保存・閲覧用です。
 - アプリのデータ移行は、各アプリの公式の引き継ぎ機能を使うのが確実です。
@@ -25,5 +32,6 @@ Mac は `pip3 install -r requirements.txt` → `python3 app_backup.py`。
 ```
 python app_backup.py list <バックアップ>
 python app_backup.py export <バックアップ> <Bundle ID> <書き出し先>
+python app_backup.py prune  <バックアップ> <Bundle ID,...>   # 指定アプリ以外を削除
 ```
 暗号化バックアップは環境変数 `BACKUP_PASSWORD` にパスワードを入れてください。

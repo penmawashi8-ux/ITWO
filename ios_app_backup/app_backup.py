@@ -4,6 +4,8 @@
   1. USB でつないだ iPhone を PC にバックアップする（Finder/iTunes と同じ形式）
   2. バックアップの中身をアプリ（Bundle ID）ごとに一覧表示する
   3. 選んだアプリのデータだけをフォルダに書き出す
+  4. 1 の後に指定アプリ以外のデータを消し、選んだアプリだけのバックアップにする
+     （iPhone からは全データが送られるので、時間は変わらず容量だけ節約）
 
 できないこと
   - アプリ単位で iPhone に「戻す」こと。iOS の仕組み上、戻すときは
@@ -152,6 +154,31 @@ class Backup:
         return count
 
 
+def parse_keep(text: str) -> list[str]:
+    return [t.strip() for t in text.replace("、", ",").replace(" ", ",").split(",") if t.strip()]
+
+
+def keep_domain(domain: str | None, keep: list[str]) -> bool:
+    """指定 ID を含むアプリ領域だけ残す（group.<ID> などの共有領域も含めるため部分一致）。"""
+    return bool(domain) and domain.startswith(APP_PREFIXES) and any(k in domain for k in keep)
+
+
+def prune_to_apps(device_dir: Path, keep: list[str], password: str = "", log=print) -> int:
+    """バックアップから指定アプリ以外のデータを削除し、Manifest.db も書き換える。残した数を返す。"""
+    from pymobiledevice3.services.mobilebackup2 import Mobilebackup2Service
+
+    kept = Backup(device_dir, password or None).list_apps()
+    kept = [a.domain for a in kept if keep_domain(a.domain, keep)]
+    if not kept:
+        raise ValueError("指定したアプリがバックアップ内に見つかりません。削除は行っていません。")
+    for d in kept:
+        log(f"  残す: {d}")
+    Mobilebackup2Service.prune_backup_directory(
+        device_dir, lambda f: keep_domain(f.domain, keep), password=password
+    )
+    return len(kept)
+
+
 def human(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024:
@@ -205,6 +232,12 @@ def run_gui() -> None:
 
     # 1. バックアップ作成
     def do_backup():
+        keep = parse_keep(keep_var.get())
+        if keep and not messagebox.askokcancel(
+            "確認", "バックアップ後、次を含むアプリ以外のデータを削除します:\n" + "\n".join(keep)
+            + "\n\n※既存のバックアップと同じフォルダは選ばないでください。"
+        ):
+            return
         dest = filedialog.askdirectory(title="バックアップの保存先フォルダ")
         if not dest:
             return
@@ -226,8 +259,32 @@ def run_gui() -> None:
                     log(line)
             rc = proc.wait()
             log("バックアップ完了。" if rc == 0 else f"バックアップ失敗（終了コード {rc}）")
-            if rc == 0:
-                root.after(0, lambda: load(Path(dest)))
+            if rc != 0:
+                return
+            if keep:
+                device_dir = find_device_dir(Path(dest))
+                password = ""
+                if is_encrypted(device_dir):
+                    answer: dict = {}
+                    done = threading.Event()
+
+                    def ask():
+                        answer["pw"] = simpledialog.askstring(
+                            "パスワード", "指定アプリ以外を削除するため、バックアップのパスワードを入力",
+                            show="*", parent=root)
+                        done.set()
+
+                    root.after(0, ask)
+                    done.wait()
+                    password = answer.get("pw") or ""
+                    if not password:
+                        log("パスワード未入力のため、全アプリ入りのまま残しました。")
+                        root.after(0, lambda: load(Path(dest)))
+                        return
+                log("指定アプリ以外を削除しています…")
+                n = prune_to_apps(device_dir, keep, password, log)
+                log(f"{n} 件のアプリ領域だけを残しました。")
+            root.after(0, lambda: load(Path(dest)))
 
         in_thread(work)
 
@@ -292,6 +349,12 @@ def run_gui() -> None:
     for b in (btn_backup, btn_open, btn_export):
         b.pack(side="left", padx=4)
 
+    opt = ttk.Frame(root, padding=(8, 0))
+    opt.pack(fill="x")
+    ttk.Label(opt, text="①で残すアプリ（Bundle ID、カンマ区切り。空なら全部）:").pack(side="left")
+    keep_var = tk.StringVar()
+    ttk.Entry(opt, textvariable=keep_var, width=45).pack(side="left", padx=4, fill="x", expand=True)
+
     cols = ("name", "kind", "files", "size")
     tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="extended", height=16)
     for c, label, w in zip(cols, ("Bundle ID / グループ", "種類", "ファイル数", "サイズ"), (460, 110, 90, 100)):
@@ -309,6 +372,11 @@ def run_gui() -> None:
 
 def main(argv: list[str]) -> int:
     # コマンドでも使える: app_backup.py list <フォルダ> / export <フォルダ> <Bundle ID> <書き出し先>
+    #                     / prune <フォルダ> <Bundle ID,...>（指定アプリ以外を削除）
+    if len(argv) >= 3 and argv[0] == "prune":
+        n = prune_to_apps(find_device_dir(Path(argv[1])), parse_keep(argv[2]), os.environ.get("BACKUP_PASSWORD", ""))
+        print(f"{n} 件のアプリ領域を残しました")
+        return 0
     if len(argv) >= 2 and argv[0] in ("list", "export"):
         pw = os.environ.get("BACKUP_PASSWORD")
         b = Backup(find_device_dir(Path(argv[1])), pw)
@@ -332,4 +400,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as e:
+        print(f"エラー: {e}")
+        sys.exit(1)
