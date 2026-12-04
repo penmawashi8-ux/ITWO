@@ -1,0 +1,335 @@
+"""iPhone アプリ別バックアップツール（Windows / Mac 用）
+
+できること
+  1. USB でつないだ iPhone を PC にバックアップする（Finder/iTunes と同じ形式）
+  2. バックアップの中身をアプリ（Bundle ID）ごとに一覧表示する
+  3. 選んだアプリのデータだけをフォルダに書き出す
+
+できないこと
+  - アプリ単位で iPhone に「戻す」こと。iOS の仕組み上、戻すときは
+    バックアップ全体の復元しかできません（このツールでも同じ）。
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+
+APP_PREFIXES = ("AppDomain-", "AppDomainGroup-", "AppDomainPlugin-")
+FLAG_FILE = 1
+
+
+# ---------------------------------------------------------------- 中身の処理
+
+
+@dataclass
+class AppEntry:
+    domain: str
+    files: int = 0
+    size: int = 0
+
+    @property
+    def kind(self) -> str:
+        if self.domain.startswith("AppDomainGroup-"):
+            return "共有グループ"
+        if self.domain.startswith("AppDomainPlugin-"):
+            return "拡張機能"
+        return "アプリ"
+
+    @property
+    def name(self) -> str:
+        for p in APP_PREFIXES:
+            if self.domain.startswith(p):
+                return self.domain[len(p):]
+        return self.domain
+
+
+def find_device_dir(path: Path) -> Path:
+    """選ばれたフォルダか、その直下から Manifest.db のあるフォルダを探す。"""
+    if (path / "Manifest.db").exists():
+        return path
+    candidates = [p for p in path.iterdir() if (p / "Manifest.db").exists()] if path.is_dir() else []
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise FileNotFoundError("Manifest.db が見つかりません。バックアップのフォルダを選んでください。")
+    raise ValueError("バックアップが複数あります。端末ごとのフォルダ（UDID 名）を選んでください。")
+
+
+def is_encrypted(device_dir: Path) -> bool:
+    import plistlib
+
+    with open(device_dir / "Manifest.plist", "rb") as f:
+        return bool(plistlib.load(f).get("IsEncrypted", False))
+
+
+def _file_size(blob: bytes | None) -> int:
+    if not blob:
+        return 0
+    import plistlib
+
+    try:
+        data = plistlib.loads(blob)
+        objs = data["$objects"]
+        top = objs[data["$top"]["root"].data]
+        return int(top.get("Size", 0))
+    except Exception:
+        return 0
+
+
+class Backup:
+    """暗号化なし／ありのバックアップを同じ手順で扱う。"""
+
+    def __init__(self, device_dir: Path, password: str | None = None):
+        self.dir = device_dir
+        self.encrypted = is_encrypted(device_dir)
+        self._enc = None
+        if self.encrypted:
+            if not password:
+                raise ValueError("このバックアップは暗号化されています。パスワードが必要です。")
+            try:
+                from iphone_backup_decrypt import EncryptedBackup
+            except ImportError as e:
+                raise RuntimeError("暗号化バックアップには iphone_backup_decrypt が必要です（pip install iphone_backup_decrypt）。") from e
+            self._enc = EncryptedBackup(backup_directory=str(device_dir), passphrase=password)
+            self._enc.test_decryption()
+
+    def _rows(self, sql: str, args=()):
+        if self._enc:
+            with self._enc.manifest_db_cursor() as cur:
+                cur.execute(sql, args)
+                return cur.fetchall()
+        con = sqlite3.connect(f"file:{self.dir / 'Manifest.db'}?mode=ro", uri=True)
+        try:
+            return con.execute(sql, args).fetchall()
+        finally:
+            con.close()
+
+    def list_apps(self) -> list[AppEntry]:
+        apps: dict[str, AppEntry] = {}
+        rows = self._rows(
+            "SELECT domain, flags, file FROM Files WHERE domain LIKE 'AppDomain%'"
+        )
+        for domain, flags, blob in rows:
+            if not domain.startswith(APP_PREFIXES):
+                continue
+            e = apps.setdefault(domain, AppEntry(domain))
+            if flags == FLAG_FILE:
+                e.files += 1
+                e.size += _file_size(blob)
+        return sorted(apps.values(), key=lambda a: (a.name.lower(), a.kind))
+
+    def export(self, domain: str, out_root: Path, log=print) -> int:
+        dest = out_root / domain
+        dest.mkdir(parents=True, exist_ok=True)
+        if self._enc:
+            n = self._enc.extract_files(domain_like=domain, output_folder=str(dest), preserve_folders=True)
+            return int(n or 0)
+        rows = self._rows(
+            "SELECT fileID, relativePath FROM Files WHERE domain = ? AND flags = ?",
+            (domain, FLAG_FILE),
+        )
+        count = 0
+        for file_id, rel in rows:
+            src = self.dir / file_id[:2] / file_id
+            if not src.exists():
+                log(f"  見つからないファイル: {rel}")
+                continue
+            target = (dest / rel).resolve()
+            if dest.resolve() not in target.parents:  # 変なパスで外に書かない
+                log(f"  スキップ（不正なパス）: {rel}")
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+            count += 1
+        return count
+
+
+def human(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def backup_command(dest: Path) -> list[str]:
+    return [sys.executable, "-m", "pymobiledevice3", "backup2", "backup", str(dest)]
+
+
+# ---------------------------------------------------------------- 画面
+
+
+def run_gui() -> None:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
+
+    root = tk.Tk()
+    root.title("iPhone アプリ別バックアップ")
+    root.geometry("820x600")
+
+    state: dict = {"backup": None}
+    msgs: "queue.Queue[str]" = queue.Queue()
+
+    def log(s: str) -> None:
+        msgs.put(s)
+
+    def pump() -> None:
+        while not msgs.empty():
+            text.insert("end", msgs.get() + "\n")
+            text.see("end")
+        root.after(100, pump)
+
+    def busy(on: bool) -> None:
+        for b in (btn_backup, btn_open, btn_export):
+            b.config(state="disabled" if on else "normal")
+
+    def in_thread(fn):
+        def wrapper():
+            busy(True)
+            try:
+                fn()
+            except Exception as e:  # 画面に出す
+                log(f"エラー: {e}")
+            finally:
+                root.after(0, lambda: busy(False))
+
+        threading.Thread(target=wrapper, daemon=True).start()
+
+    # 1. バックアップ作成
+    def do_backup():
+        dest = filedialog.askdirectory(title="バックアップの保存先フォルダ")
+        if not dest:
+            return
+        log("iPhone のロックを解除し、「このコンピュータを信頼」を許可してください。")
+        log("バックアップ中は USB を抜かないでください。容量によっては数十分かかります。")
+
+        def work():
+            proc = subprocess.Popen(
+                backup_command(Path(dest)),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            for line in proc.stdout:
+                line = line.rstrip()
+                if line:
+                    log(line)
+            rc = proc.wait()
+            log("バックアップ完了。" if rc == 0 else f"バックアップ失敗（終了コード {rc}）")
+            if rc == 0:
+                root.after(0, lambda: load(Path(dest)))
+
+        in_thread(work)
+
+    # 2. バックアップを開く
+    def load(path: Path):
+        try:
+            device_dir = find_device_dir(path)
+            password = None
+            if is_encrypted(device_dir):
+                password = simpledialog.askstring("パスワード", "バックアップのパスワード", show="*", parent=root)
+                if not password:
+                    return
+        except Exception as e:
+            messagebox.showerror("開けません", str(e))
+            return
+
+        def work():
+            log(f"読み込み中: {device_dir}")
+            b = Backup(device_dir, password)
+            apps = b.list_apps()
+            state["backup"] = b
+
+            def fill():
+                tree.delete(*tree.get_children())
+                for a in apps:
+                    tree.insert("", "end", iid=a.domain, values=(a.name, a.kind, a.files, human(a.size)))
+                log(f"{len(apps)} 件のアプリ領域が見つかりました。")
+
+            root.after(0, fill)
+
+        in_thread(work)
+
+    def do_open():
+        path = filedialog.askdirectory(title="バックアップのフォルダ（UDID 名のフォルダかその親）")
+        if path:
+            load(Path(path))
+
+    # 3. 書き出し
+    def do_export():
+        b = state["backup"]
+        sel = tree.selection()
+        if not b or not sel:
+            messagebox.showinfo("書き出し", "バックアップを開いて、アプリを選んでください。")
+            return
+        out = filedialog.askdirectory(title="書き出し先フォルダ")
+        if not out:
+            return
+
+        def work():
+            for domain in sel:
+                n = b.export(domain, Path(out), log)
+                log(f"{domain}: {n} ファイル書き出し")
+            log(f"完了: {out}")
+
+        in_thread(work)
+
+    bar = ttk.Frame(root, padding=8)
+    bar.pack(fill="x")
+    btn_backup = ttk.Button(bar, text="① iPhone をバックアップ", command=do_backup)
+    btn_open = ttk.Button(bar, text="② バックアップを開く", command=do_open)
+    btn_export = ttk.Button(bar, text="③ 選んだアプリを書き出す", command=do_export)
+    for b in (btn_backup, btn_open, btn_export):
+        b.pack(side="left", padx=4)
+
+    cols = ("name", "kind", "files", "size")
+    tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="extended", height=16)
+    for c, label, w in zip(cols, ("Bundle ID / グループ", "種類", "ファイル数", "サイズ"), (460, 110, 90, 100)):
+        tree.heading(c, text=label)
+        tree.column(c, width=w, anchor="w" if c == "name" else "center")
+    tree.pack(fill="both", expand=True, padx=8)
+
+    text = tk.Text(root, height=10)
+    text.pack(fill="both", padx=8, pady=8)
+    log("Ctrl/Shift+クリックで複数選べます。共有グループ（group.〜）も一緒に書き出すと漏れが減ります。")
+
+    pump()
+    root.mainloop()
+
+
+def main(argv: list[str]) -> int:
+    # コマンドでも使える: app_backup.py list <フォルダ> / export <フォルダ> <Bundle ID> <書き出し先>
+    if len(argv) >= 2 and argv[0] in ("list", "export"):
+        pw = os.environ.get("BACKUP_PASSWORD")
+        b = Backup(find_device_dir(Path(argv[1])), pw)
+        if argv[0] == "list":
+            for a in b.list_apps():
+                print(f"{a.domain}\t{a.files}\t{human(a.size)}")
+            return 0
+        if len(argv) < 4:
+            print("使い方: export <バックアップ> <Bundle ID またはドメイン> <書き出し先>")
+            return 2
+        target = argv[2]
+        domains = [a.domain for a in b.list_apps() if a.domain == target or a.name == target]
+        if not domains:
+            print(f"見つかりません: {target}")
+            return 1
+        for d in domains:
+            print(f"{d}: {b.export(d, Path(argv[3]))} ファイル")
+        return 0
+    run_gui()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
