@@ -28,6 +28,8 @@ class Device:
         self.lockdown = None
         self.afc = None
         self.source = None
+        self.start = "/"
+        self.errors: list[str] = []
 
     def call(self, coro, timeout: float | None = None):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
@@ -69,17 +71,30 @@ class Device:
         if source == MEDIA:
             afc = AfcService(self.lockdown)
             await afc.__aenter__()
-            self.afc, self.source = afc, source
+            self.afc, self.source, self.start = afc, source, "/"
             return "iPhone のメディア領域"
-        errors = []
+        self.errors = []
         for documents_only, label in ((False, "アプリの中身すべて"), (True, "アプリの書類フォルダ")):
+            svc = None
             try:
                 svc = await HouseArrestService.create(self.lockdown, bundle_id=source, documents_only=documents_only)
                 await svc.__aenter__()
-                self.afc, self.source = svc, source
-                return label
+                # 開けても中を読めないことがあるので、実際に読めるか確かめる
+                for start in ("/", "/Documents"):
+                    try:
+                        await svc.listdir(start)
+                    except Exception as e:
+                        self.errors.append(f"{label} {start}: {e}")
+                        continue
+                    self.afc, self.source, self.start = svc, source, start
+                    return label
             except Exception as e:
-                errors.append(str(e))
+                self.errors.append(f"{label}: {e}")
+            if svc is not None:
+                try:
+                    await svc.close()
+                except Exception:
+                    pass
         raise RuntimeError("このアプリの中身は iOS の制限で見られません（ファイル共有に非対応）。")
 
     async def _list(self, path: str) -> list[dict]:
@@ -141,8 +156,15 @@ def run_gui() -> None:
     msgs: "queue.Queue" = queue.Queue()
     state = {"path": "/", "sources": [], "items": {}}
 
+    log_path = Path(__file__).with_name("browser_log.txt")
+
     def log(s: str) -> None:
         msgs.put(("log", s))
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(s + "\n")
+        except OSError:
+            pass
 
     def ui(fn) -> None:
         msgs.put(("ui", fn))
@@ -202,12 +224,21 @@ def run_gui() -> None:
         i = combo.current()
         if i < 0:
             return
-        source = state["sources"][i][0]
+        source, name = state["sources"][i]
+        tree.delete(*tree.get_children())
+        state["items"] = {}
+        path_var.set("")
 
         def work():
-            label = dev.open(source)
+            log(f"開いています: {name.strip()}")
+            try:
+                label = dev.open(source)
+            except Exception as e:
+                for d in getattr(dev, "errors", []):
+                    log(f"  詳細: {d}")
+                raise e
             log(f"表示中: {label}")
-            load("/")
+            load(dev.start)
 
         in_thread(work, "開いています…")
 
@@ -237,6 +268,8 @@ def run_gui() -> None:
             in_thread(lambda: load(it["path"]), "読み込み中…")
 
     def go_up():
+        if not state["path"]:
+            return
         parent = posixpath.dirname(state["path"].rstrip("/")) or "/"
         in_thread(lambda: load(parent), "読み込み中…")
 
@@ -300,8 +333,13 @@ def run_gui() -> None:
 
     status_var = tk.StringVar()
     ttk.Label(root, textvariable=status_var).pack(anchor="w", padx=8)
-    text = tk.Text(root, height=7)
-    text.pack(fill="x", padx=8, pady=(0, 8))
+    logf = ttk.Frame(root)
+    logf.pack(fill="x", padx=8, pady=(0, 8))
+    text = tk.Text(logf, height=8)
+    sb = ttk.Scrollbar(logf, command=text.yview)
+    text.config(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    text.pack(side="left", fill="x", expand=True)
     log("手順: ① で接続 → 見る場所を選ぶ → フォルダはダブルクリックで開く → 選んで ② で保存")
     log("処理中はボタンが灰色になります（故障ではありません）。")
 
