@@ -187,8 +187,42 @@ def human(n: int) -> str:
     return f"{n:.1f} TB"
 
 
-def backup_command(dest: Path) -> list[str]:
-    return [sys.executable, "-m", "pymobiledevice3", "backup2", "backup", str(dest)]
+def helper_command(*args: str) -> list[str]:
+    """iPhone との通信は別プロセスで行う（画面が固まらないように）。"""
+    return [sys.executable, "-W", "ignore", str(Path(__file__).resolve()), *args]
+
+
+async def _device_apps() -> None:
+    import json
+
+    from pymobiledevice3.lockdown import create_using_usbmux
+    from pymobiledevice3.services.installation_proxy import InstallationProxyService
+
+    lockdown = await create_using_usbmux()
+    apps = await InstallationProxyService(lockdown=lockdown).get_apps(application_type="User")
+    out = [
+        {"id": bid, "name": info.get("CFBundleDisplayName") or info.get("CFBundleName") or bid}
+        for bid, info in apps.items()
+    ]
+    out.sort(key=lambda a: a["name"].lower())
+    print("APPS " + json.dumps(out, ensure_ascii=False), flush=True)
+
+
+async def _device_backup(dest: str) -> None:
+    from pymobiledevice3.lockdown import create_using_usbmux
+    from pymobiledevice3.services.mobilebackup2 import Mobilebackup2Service
+
+    lockdown = await create_using_usbmux()
+    last = [-1]
+
+    def progress(p: float) -> None:
+        if int(p) != last[0]:
+            last[0] = int(p)
+            print(f"PROGRESS {p:.0f}", flush=True)
+
+    Path(dest).mkdir(parents=True, exist_ok=True)
+    async with Mobilebackup2Service(lockdown) as client:
+        await client.backup(full=True, backup_directory=dest, progress_callback=progress)
 
 
 # ---------------------------------------------------------------- 画面
@@ -215,8 +249,62 @@ def run_gui() -> None:
         root.after(100, pump)
 
     def busy(on: bool) -> None:
-        for b in (btn_backup, btn_open, btn_export):
+        for b in (btn_apps, btn_backup, btn_open, btn_export):
             b.config(state="disabled" if on else "normal")
+        status_var.set("処理中…（終わるまでボタンは押せません）" if on else "")
+
+    def run_helper(args: list[str], on_line) -> int:
+        proc = subprocess.Popen(
+            helper_command(*args),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line and not on_line(line):
+                log(line)
+        return proc.wait()
+
+    def on_select(_event=None) -> None:
+        # iPhone のアプリ一覧から選んだら、①で残すアプリ欄に入れる
+        if state.get("mode") == "device":
+            keep_var.set(", ".join(tree.selection()))
+
+    # 0. iPhone のアプリ一覧
+    def do_apps():
+        log("iPhone のアプリ一覧を読み込みます（ロック解除・「信頼」を許可してください）。")
+
+        def work():
+            import json
+
+            found: list = []
+
+            def on_line(line: str) -> bool:
+                if line.startswith("APPS "):
+                    found.extend(json.loads(line[5:]))
+                    return True
+                return False
+
+            rc = run_helper(["_apps"], on_line)
+            if rc != 0:
+                log("読み込みに失敗しました。USB 接続とロック解除を確認してください。")
+                return
+
+            def fill():
+                state["mode"] = "device"
+                tree.heading("name", text="アプリ名（Bundle ID）")
+                tree.delete(*tree.get_children())
+                for a in found:
+                    tree.insert("", "end", iid=a["id"], values=(f'{a["name"]}  ({a["id"]})', "iPhone 内", "", ""))
+                log(f"{len(found)} 個のアプリ。残したいアプリを選んでから ① を押してください（Ctrl+クリックで複数）。")
+
+            root.after(0, fill)
+
+        in_thread(work)
 
     def in_thread(fn):
         def wrapper():
@@ -245,19 +333,15 @@ def run_gui() -> None:
         log("バックアップ中は USB を抜かないでください。容量によっては数十分かかります。")
 
         def work():
-            proc = subprocess.Popen(
-                backup_command(Path(dest)),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            for line in proc.stdout:
-                line = line.rstrip()
-                if line:
-                    log(line)
-            rc = proc.wait()
+            def on_line(line: str) -> bool:
+                if line.startswith("PROGRESS "):
+                    v = float(line.split()[1])
+                    root.after(0, lambda: (progress_var.set(v), status_var.set(f"バックアップ中… {v:.0f}%")))
+                    return True
+                return False
+
+            root.after(0, lambda: progress_var.set(0))
+            rc = run_helper(["_backup", dest], on_line)
             log("バックアップ完了。" if rc == 0 else f"バックアップ失敗（終了コード {rc}）")
             if rc != 0:
                 return
@@ -308,6 +392,8 @@ def run_gui() -> None:
             state["backup"] = b
 
             def fill():
+                state["mode"] = "backup"
+                tree.heading("name", text="Bundle ID / グループ")
                 tree.delete(*tree.get_children())
                 for a in apps:
                     tree.insert("", "end", iid=a.domain, values=(a.name, a.kind, a.files, human(a.size)))
@@ -326,7 +412,7 @@ def run_gui() -> None:
     def do_export():
         b = state["backup"]
         sel = tree.selection()
-        if not b or not sel:
+        if not b or not sel or state.get("mode") != "backup":
             messagebox.showinfo("書き出し", "バックアップを開いて、アプリを選んでください。")
             return
         out = filedialog.askdirectory(title="書き出し先フォルダ")
@@ -343,6 +429,8 @@ def run_gui() -> None:
 
     bar = ttk.Frame(root, padding=8)
     bar.pack(fill="x")
+    btn_apps = ttk.Button(bar, text="⓪ iPhone のアプリ一覧", command=do_apps)
+    btn_apps.pack(side="left", padx=4)
     btn_backup = ttk.Button(bar, text="① iPhone をバックアップ", command=do_backup)
     btn_open = ttk.Button(bar, text="② バックアップを開く", command=do_open)
     btn_export = ttk.Button(bar, text="③ 選んだアプリを書き出す", command=do_export)
@@ -361,9 +449,16 @@ def run_gui() -> None:
         tree.heading(c, text=label)
         tree.column(c, width=w, anchor="w" if c == "name" else "center")
     tree.pack(fill="both", expand=True, padx=8)
+    tree.bind("<<TreeviewSelect>>", on_select)
+
+    progress_var = tk.DoubleVar()
+    ttk.Progressbar(root, variable=progress_var, maximum=100).pack(fill="x", padx=8, pady=(6, 0))
+    status_var = tk.StringVar()
+    ttk.Label(root, textvariable=status_var).pack(anchor="w", padx=8)
 
     text = tk.Text(root, height=10)
     text.pack(fill="both", padx=8, pady=8)
+    log("手順: ⓪ でアプリ一覧 → 残すアプリを選ぶ → ① でバックアップ → ③ で書き出し")
     log("Ctrl/Shift+クリックで複数選べます。共有グループ（group.〜）も一緒に書き出すと漏れが減ります。")
 
     pump()
@@ -373,6 +468,16 @@ def run_gui() -> None:
 def main(argv: list[str]) -> int:
     # コマンドでも使える: app_backup.py list <フォルダ> / export <フォルダ> <Bundle ID> <書き出し先>
     #                     / prune <フォルダ> <Bundle ID,...>（指定アプリ以外を削除）
+    if argv[:1] == ["_apps"]:
+        import asyncio
+
+        asyncio.run(_device_apps())
+        return 0
+    if len(argv) >= 2 and argv[0] == "_backup":
+        import asyncio
+
+        asyncio.run(_device_backup(argv[1]))
+        return 0
     if len(argv) >= 3 and argv[0] == "prune":
         n = prune_to_apps(find_device_dir(Path(argv[1])), parse_keep(argv[2]), os.environ.get("BACKUP_PASSWORD", ""))
         print(f"{n} 件のアプリ領域を残しました")
