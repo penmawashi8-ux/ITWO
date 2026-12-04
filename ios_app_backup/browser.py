@@ -181,16 +181,16 @@ def run_gui() -> None:
 
         def work():
             apps = dev.apps()
-            sources = [(MEDIA, "📷 iPhone のメディア（写真・動画・ダウンロードなど）")]
+            sources = [(MEDIA, "iPhone のメディア（写真・動画・ダウンロードなど）")]
             for a in apps:
-                mark = "📂" if a["sharing"] else "　"
+                mark = "【見られる】" if a["sharing"] else "　"
                 sources.append((a["id"], f"{mark} {a['name']}  ({a['id']})"))
 
             def fill():
                 state["sources"] = sources
                 combo["values"] = [label for _, label in sources]
                 combo.current(0)
-                log(f"接続しました。アプリ {len(apps)} 個（📂 = 中身を見られる可能性が高いアプリ）")
+                log(f"接続しました。アプリ {len(apps)} 個（【見られる】= 中身を見られる可能性が高いアプリ。一覧の上のほうに並びます）")
 
             ui(fill)
             log(f"表示中: {dev.open(MEDIA)}")
@@ -225,7 +225,7 @@ def run_gui() -> None:
                     "",
                     "end",
                     iid=it["path"],
-                    values=(("📁 " if it["dir"] else "　 ") + it["name"], "" if it["dir"] else human(it["size"]), date),
+                    values=(("[フォルダ] " if it["dir"] else "") + it["name"], "" if it["dir"] else human(it["size"]), date),
                 )
 
         ui(fill)
