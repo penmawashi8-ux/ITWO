@@ -208,8 +208,43 @@ async def _device_apps() -> None:
     print("APPS " + json.dumps(out, ensure_ascii=False), flush=True)
 
 
-async def _device_backup(dest: str) -> None:
+NEED_PASSWORD_RC = 3
+FAKE_FREE_SPACE = 2 * 1024**4  # 2TB（選んだアプリだけ保存するとき iPhone に伝える空き容量）
+
+
+def device_path_matcher(keep: list[str], apps: dict) -> tuple[list[str], "callable"]:
+    """選んだアプリのデータ置き場（コンテナのパス）を集め、端末側パスで判定する関数を返す。"""
+    markers: list[str] = []
+    for bid, info in apps.items():
+        hit = any(k in bid for k in keep)
+        groups = info.get("GroupContainers") or {}
+        for gid, gpath in groups.items():
+            if hit or any(k in gid for k in keep):
+                markers.append(str(gpath).rstrip("/") + "/")
+        if hit:
+            for key in ("Container", "Path"):
+                if info.get(key):
+                    markers.append(str(info[key]).rstrip("/") + "/")
+            home = (info.get("EnvironmentVariables") or {}).get("HOME")
+            if home:
+                markers.append(str(home).rstrip("/") + "/")
+    markers = sorted(set(markers))
+    # /private/var と /var の表記ゆれを吸収
+    norm = sorted({m.replace("/private/var/", "/var/") for m in markers})
+
+    def match(device_name: str | None) -> bool:
+        if not device_name:
+            return False
+        d = device_name.replace("/private/var/", "/var/")
+        return any(m in d or m.rstrip("/") == d for m in norm) or any(k in d for k in keep)
+
+    return norm, match
+
+
+async def _device_backup(dest: str, keep: list[str] | None = None) -> int:
     from pymobiledevice3.lockdown import create_using_usbmux
+    from pymobiledevice3.services import device_link
+    from pymobiledevice3.services.installation_proxy import InstallationProxyService
     from pymobiledevice3.services.mobilebackup2 import Mobilebackup2Service
 
     lockdown = await create_using_usbmux()
@@ -221,8 +256,51 @@ async def _device_backup(dest: str) -> None:
             print(f"PROGRESS {p:.0f}", flush=True)
 
     Path(dest).mkdir(parents=True, exist_ok=True)
+    password = os.environ.get("BACKUP_PASSWORD", "")
+    filter_cb = None
+    if keep:
+        apps = await InstallationProxyService(lockdown=lockdown).get_apps(application_type="Any")
+        markers, match = device_path_matcher(keep, apps)
+        if not markers:
+            raise ValueError("選んだアプリが iPhone 内に見つかりません。")
+        print(f"選んだアプリのデータ置き場: {len(markers)} か所", flush=True)
+        stats = {"kept": 0, "dropped": 0, "samples": []}
+
+        def filter_cb(f) -> bool:
+            if f.domain is not None:  # 受信後の Manifest.db 整理
+                return keep_domain(f.domain, keep)
+            ok = match(f.device_name)
+            stats["kept" if ok else "dropped"] += 1
+            if not ok and len(stats["samples"]) < 3 and f.device_name:
+                stats["samples"].append(f.device_name)
+            return ok
+
+        # PC の空きが少なくても iPhone がバックアップを断らないよう、大きめの空きを伝える
+        async def fake_free(self, _message) -> None:
+            self._reported_free_space = FAKE_FREE_SPACE
+            await self.status_response(0, status_dict=FAKE_FREE_SPACE)
+
+        device_link.DeviceLink.get_free_disk_space = fake_free
+
     async with Mobilebackup2Service(lockdown) as client:
-        await client.backup(full=True, backup_directory=dest, progress_callback=progress)
+        if keep and not password and await client.get_will_encrypt():
+            print("NEED_PASSWORD", flush=True)
+            return NEED_PASSWORD_RC
+        await client.backup(
+            full=True,
+            backup_directory=dest,
+            progress_callback=progress,
+            filter_callback=filter_cb,
+            patch_manifest=bool(keep),
+            password=password,
+        )
+    if keep:
+        print(f"保存したファイル: {stats['kept']} / 捨てたファイル: {stats['dropped']}", flush=True)
+        if stats["kept"] == 0:
+            print("選んだアプリのファイルを判別できませんでした。次の行を写真で送ってください:", flush=True)
+            for sname in stats["samples"]:
+                print(f"  例: {sname}", flush=True)
+    return 0
 
 
 # ---------------------------------------------------------------- 画面
@@ -253,7 +331,7 @@ def run_gui() -> None:
             b.config(state="disabled" if on else "normal")
         status_var.set("処理中…（終わるまでボタンは押せません）" if on else "")
 
-    def run_helper(args: list[str], on_line) -> int:
+    def run_helper(args: list[str], on_line, extra_env: dict | None = None) -> int:
         proc = subprocess.Popen(
             helper_command(*args),
             stdout=subprocess.PIPE,
@@ -261,7 +339,7 @@ def run_gui() -> None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **(extra_env or {})},
         )
         for line in proc.stdout:
             line = line.rstrip()
@@ -322,8 +400,10 @@ def run_gui() -> None:
     def do_backup():
         keep = parse_keep(keep_var.get())
         if keep and not messagebox.askokcancel(
-            "確認", "バックアップ後、次を含むアプリ以外のデータを削除します:\n" + "\n".join(keep)
+            "確認", "次を含むアプリのデータだけを保存します（それ以外は受け取りながら捨てます）:\n"
+            + "\n".join(keep)
             + "\n\n※既存のバックアップと同じフォルダは選ばないでください。"
+            + "\n※保存先には、選んだアプリの容量分の空きが必要です。"
         ):
             return
         dest = filedialog.askdirectory(title="バックアップの保存先フォルダ")
@@ -338,34 +418,38 @@ def run_gui() -> None:
                     v = float(line.split()[1])
                     root.after(0, lambda: (progress_var.set(v), status_var.set(f"バックアップ中… {v:.0f}%")))
                     return True
-                return False
+                return line == "NEED_PASSWORD"
+
+            def ask_password() -> str:
+                answer: dict = {}
+                done = threading.Event()
+
+                def ask():
+                    answer["pw"] = simpledialog.askstring(
+                        "パスワード", "iPhone のバックアップは暗号化されています。パスワードを入力",
+                        show="*", parent=root)
+                    done.set()
+
+                root.after(0, ask)
+                done.wait()
+                return answer.get("pw") or ""
 
             root.after(0, lambda: progress_var.set(0))
-            rc = run_helper(["_backup", dest], on_line)
+            args = ["_backup", dest] + ([",".join(keep)] if keep else [])
+            password = ""
+            rc = run_helper(args, on_line)
+            if rc == NEED_PASSWORD_RC:
+                password = ask_password()
+                if not password:
+                    log("パスワード未入力のため中止しました。")
+                    return
+                rc = run_helper(args, on_line, {"BACKUP_PASSWORD": password})
             log("バックアップ完了。" if rc == 0 else f"バックアップ失敗（終了コード {rc}）")
             if rc != 0:
                 return
             if keep:
                 device_dir = find_device_dir(Path(dest))
-                password = ""
-                if is_encrypted(device_dir):
-                    answer: dict = {}
-                    done = threading.Event()
-
-                    def ask():
-                        answer["pw"] = simpledialog.askstring(
-                            "パスワード", "指定アプリ以外を削除するため、バックアップのパスワードを入力",
-                            show="*", parent=root)
-                        done.set()
-
-                    root.after(0, ask)
-                    done.wait()
-                    password = answer.get("pw") or ""
-                    if not password:
-                        log("パスワード未入力のため、全アプリ入りのまま残しました。")
-                        root.after(0, lambda: load(Path(dest)))
-                        return
-                log("指定アプリ以外を削除しています…")
+                log("残ったデータを確認しています…")
                 n = prune_to_apps(device_dir, keep, password, log)
                 log(f"{n} 件のアプリ領域だけを残しました。")
             root.after(0, lambda: load(Path(dest)))
@@ -476,8 +560,7 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] == "_backup":
         import asyncio
 
-        asyncio.run(_device_backup(argv[1]))
-        return 0
+        return asyncio.run(_device_backup(argv[1], parse_keep(argv[2]) if len(argv) > 2 else None))
     if len(argv) >= 3 and argv[0] == "prune":
         n = prune_to_apps(find_device_dir(Path(argv[1])), parse_keep(argv[2]), os.environ.get("BACKUP_PASSWORD", ""))
         print(f"{n} 件のアプリ領域を残しました")
