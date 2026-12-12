@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>賞味期限トラッカー</title>
-<meta name="claude:search" content="食品の写真と賞味期限の印字を撮影すると、AIが食品名と期限を読み取って自動で登録する冷蔵庫の在庫管理アプリ。期限が近い順に並び、期限切れ・今日まで・3日以内を色で知らせる。食べた・捨てたを記録してフードロスを振り返れる。賞味期限管理、冷蔵庫リスト、食品ストック管理。">
+<meta name="claude:search" content="食品の写真と賞味期限の印字を撮影すると、AIが食品名と期限を読み取って自動で登録する冷蔵庫の在庫管理アプリ。期限が近い順に並び、期限切れ・今日まで・3日以内を色で知らせる。食べた・捨てたを記録してフードロスを振り返れる。ホーム画面に追加して使える。賞味期限管理、冷蔵庫リスト、食品ストック管理。">
+<meta name="theme-color" content="#e8442e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -79,14 +83,23 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
   display:none;gap:12px;align-items:center;z-index:9;max-width:calc(100% - 32px)}
 #toast button{background:var(--yel);color:#1d1b1a;min-height:36px}
 .sync{font-size:13px;opacity:.85}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.gear{background:rgba(255,255,255,.16);color:#fff;font-size:15px;flex:none}
+.set{display:grid;gap:10px;border-top:2px solid var(--line);padding-top:14px}
+.set h3{margin:0;font-size:16px}
+.set p{margin:0;font-size:14px;color:var(--sub)}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+.btns button,.btns label.b{background:var(--card);border:2px solid var(--line);flex:1 1 auto;display:inline-flex;align-items:center;justify-content:center;min-height:44px;border-radius:12px;font-weight:700;cursor:pointer;padding:0 14px}
+.btns .pri{background:var(--red);border-color:var(--red);color:#fff}
+.mode{display:inline-block;font-size:13px;font-weight:700;padding:2px 10px;border-radius:10px;background:var(--card)}
 @media(max-width:520px){.sum{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(prefers-reduced-motion:no-preference){.it{transition:transform .15s}.it:hover{transform:translateY(-2px)}}
 </style>
 </head>
 <body>
 <header><div class="wrap">
-  <h1>賞味期限トラッカー</h1>
-  <p>写真を2枚撮るだけ。食品名と期限はAIが読み取ります。<span class="sync" id="sync">読み込み中…</span></p>
+  <div class="top"><h1>賞味期限トラッカー</h1><button class="gear" id="setBtn">設定</button></div>
+  <p>写真を2枚撮るだけ。期限の日付を自動で読み取ります。<span class="sync" id="sync"></span></p>
   <div class="sum" id="sum">
     <button data-f="bad" aria-pressed="false"><span class="num" id="cBad">0</span><small>期限切れ</small></button>
     <button data-f="soon" aria-pressed="false"><span class="num" id="cSoon">0</span><small>3日以内</small></button>
@@ -105,7 +118,7 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
     <h2>食べた・捨てた記録</h2>
     <div class="bar" id="bar"></div>
     <div class="leg" id="leg"></div>
-    <p class="note">データはあなたのClaudeアカウントに保存され、本人以外は見られません。スマホとPCで同じリストが表示されます。</p>
+    <p class="note">データはこの端末のブラウザ内だけに保存され、どこにも送信されません。機種変更やブラウザの切り替え前は「設定」からバックアップしてください。</p>
   </section>
 </main>
 
@@ -120,6 +133,7 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
         <label class="shot" id="s2"><input type="file" accept="image/*" capture="environment" id="f2"><span>② 期限の印字<small>日付が読めるように近くで</small></span></label>
       </div>
       <button type="button" class="ai" id="aiBtn">写真から自動で読み取る</button>
+      <div><span class="mode" id="modeTag"></span></div>
       <div class="msg" id="msg"></div>
       <label class="f">食品名<input id="name" required placeholder="例：牛乳"></label>
       <div class="row2">
@@ -131,6 +145,33 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
         <label class="f">数量<input id="qty" type="number" min="1" value="1" inputmode="numeric"></label>
       </div>
       <button class="save" id="saveBtn">保存する</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="sdlg">
+  <form id="sform">
+    <div class="dh"><h2>設定</h2><button type="button" id="sclose" aria-label="閉じる">×</button></div>
+    <div class="db">
+      <div class="set" style="border:0;padding:0">
+        <h3>読み取り方法</h3>
+        <p>APIキーなし：期限の日付だけを端末内の文字認識（OCR）で読み取ります。無料です。</p>
+        <p>AnthropicのAPIキーあり：Claudeが食品名・期限・種類・カテゴリをまとめて読み取ります。精度は高いですが、1回数円程度のAPI料金がかかります。</p>
+        <label class="f">Anthropic APIキー（任意）<input id="key" type="password" autocomplete="off" placeholder="sk-ant-..."></label>
+        <p>キーはこの端末のブラウザにだけ保存され、読み取りのときに api.anthropic.com へ直接送られます。共有の端末では入れないでください。</p>
+        <div class="btns"><button type="button" class="pri" id="keySave">キーを保存</button><button type="button" id="keyDel">キーを消す</button></div>
+      </div>
+      <div class="set">
+        <h3>期限のお知らせ</h3>
+        <p>アプリを開いたとき、期限切れ・明日までの食品を通知で知らせます。</p>
+        <div class="btns"><button type="button" id="notiBtn">通知を許可する</button></div>
+      </div>
+      <div class="set">
+        <h3>バックアップ</h3>
+        <p>データをファイルに書き出したり、書き出したファイルから戻したりできます。</p>
+        <div class="btns"><button type="button" id="expBtn">書き出す</button><label class="b">読み込む<input type="file" accept="application/json,.json" id="impF" hidden></label></div>
+      </div>
+      <div class="msg" id="smsg"></div>
     </div>
   </form>
 </dialog>
@@ -150,46 +191,16 @@ const daysLeft=s=>{const d=parseD(s);if(!d)return null;const t=new Date();t.setH
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 
 let items={};       // id -> item
-let db=null,col=null,mode='local';
 let filter='all',editing=null,photo='',blobs=[null,null],undoFn=null,tTimer;
+const KEY='fexp-api-key';
+const getKey=()=>{try{return localStorage.getItem(KEY)||''}catch{return''}};
 
 // ---------- storage ----------
 const lsLoad=()=>{try{return JSON.parse(localStorage.getItem(LS)||'{}')}catch{return{}}};
-const lsSave=()=>{try{localStorage.setItem(LS,JSON.stringify(items))}catch{}};
-async function put(it){
-  items[it.id]=it;render();
-  if(mode==='db'){try{await col.doc(it.id).set(it)}catch(e){setSync('保存に失敗しました。もう一度お試しください',true)}}
-  else lsSave();
-}
-async function del(id){
-  delete items[id];render();
-  if(mode==='db'){try{await col.doc(id).delete()}catch{}}
-  else lsSave();
-}
-function setSync(t,err){const s=$('sync');s.textContent=' '+t;s.style.fontWeight=err?'700':''}
-
-function startSync(){(async()=>{
-  try{
-    const [d,u]=await Promise.all([claude.use('db'),claude.use('user')]);
-    if(!d||!u)return;
-    const id=await u.id();if(!id)return;
-    db=d;col=db.collection('data/users/'+id);
-    const timer=setTimeout(()=>setSync('同期に時間がかかっています…',true),10000);
-    let first=true;
-    col.onSnapshot(snap=>{
-      clearTimeout(timer);
-      const next={};for(const s of snap.docs){const v=s.data();if(v&&v.id)next[v.id]={...v}}
-      if(first&&!snap.metadata?.fromCache){
-        first=false;
-        // move items made on this device before sync started
-        const local=lsLoad();
-        for(const k in local)if(!next[k]){next[k]=local[k];col.doc(k).set(local[k]).catch(()=>{})}
-        try{localStorage.removeItem(LS)}catch{}
-      }
-      mode='db';items=next;render();setSync('アカウントに同期済み');
-    },()=>{clearTimeout(timer);setSync('同期できませんでした（この端末に保存中）',true)});
-  }catch{}
-})()}
+const lsSave=()=>{try{localStorage.setItem(LS,JSON.stringify(items));setSync('')}catch{setSync('保存できませんでした。端末の空き容量を確認してください',true)}};
+function put(it){items[it.id]=it;render();lsSave()}
+function del(id){delete items[id];render();lsSave()}
+function setSync(t,err){const s=$('sync');s.textContent=t?' '+t:'';s.style.fontWeight=err?'700':''}
 
 // ---------- render ----------
 const status=it=>{const d=daysLeft(it.exp);return d==null?'ok':d<0?'bad':d<=3?'warn':'ok'};
@@ -273,6 +284,7 @@ function openDlg(it){
   $('name').value=it?.name||'';$('exp').value=it?.exp||'';$('kind').value=it?.kind||'賞味期限';
   $('fcat').value=it?.cat||'その他';$('qty').value=it?.qty||1;
   $('f1').value='';$('f2').value='';setShot(1,photo);setShot(2,'');
+  $('modeTag').textContent=getKey()?'Claudeで読み取り':'端末内OCRで日付を読み取り（設定でAIに切替可）';
   msg('');$('dlg').showModal();
 }
 function msg(t,err){$('msg').textContent=t;$('msg').className='msg'+(err?' err':'')}
@@ -299,32 +311,90 @@ async function onPick(n){
 $('f1').onchange=()=>onPick(1);$('f2').onchange=()=>onPick(2);
 
 let busy=false;
+const SDK='https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk/+esm';
+const b64=b=>new Promise((ok,ng)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=ng;r.readAsDataURL(b)});
+const loadScript=src=>new Promise((ok,ng)=>{if(document.querySelector(`script[src="${src}"]`))return ok();const t=document.createElement('script');t.src=src;t.onload=ok;t.onerror=ng;document.head.append(t)});
+const lastDay=(y,m)=>new Date(y,m,0).getDate();
+const iso=(y,m,d)=>y+'-'+pad(m)+'-'+pad(d);
+
+// 印字テキストから日付を探す（26.12.31 / 2026.12.31 / R8.12.31 / 2026年12月31日 / 2027.03 など）
+function parseDateText(raw){
+  const t=raw.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1').replace(/[，、]/g,'.');
+  const now=new Date();now.setHours(0,0,0,0);
+  const cands=[];
+  const ok=(y,m,d)=>{if(m<1||m>12||d<1||d>lastDay(y,m))return;const dt=new Date(y,m-1,d);if(dt<new Date(now.getFullYear()-1,0,1)||dt>new Date(now.getFullYear()+6,11,31))return;cands.push(iso(y,m,d))};
+  let m;
+  const reR=/R\s*(\d{1,2})\s*[.\/\-\s年]\s*(\d{1,2})\s*[.\/\-\s月]\s*(\d{1,2})/g;
+  while(m=reR.exec(t))ok(2018+ +m[1],+m[2],+m[3]);
+  const re=/(?<!\d)(20\d{2}|\d{2})\s*[.\/\-年 ]\s*(\d{1,2})\s*[.\/\-月 ]\s*(\d{1,2})(?!\d)/g;
+  while(m=re.exec(t)){const y=m[1].length===2?2000+ +m[1]:+m[1];ok(y,+m[2],+m[3])}
+  const re8=/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g;
+  while(m=re8.exec(t))ok(+m[1],+m[2],+m[3]);
+  if(!cands.length){const reYM=/(?<!\d)(20\d{2})\s*[.\/\-年]\s*(\d{1,2})(?![\d.\/\-])/g;while(m=reYM.exec(t)){const y=+m[1],mo=+m[2];if(mo>=1&&mo<=12)ok(y,mo,lastDay(y,mo))}}
+  return cands.sort().pop()||null;
+}
+
+async function readOCR(){
+  await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  const src=blobs[1]||blobs[0];
+  msg('日付を読み取っています…（初回は準備に少し時間がかかります）');
+  const {data}=await Tesseract.recognize(src,'eng',{logger:x=>{if(x.status==='recognizing text')msg(`日付を読み取っています… ${Math.round(x.progress*100)}%`)}});
+  const kind=/消費|USE\s*BY/i.test(data.text)?'消費期限':null;
+  return {name:'',expiry:parseDateText(data.text)||'',kind,category:'',ocr:true};
+}
+
+async function readClaude(key){
+  const {default:Anthropic}=await import(SDK);
+  const client=new Anthropic({apiKey:key,dangerouslyAllowBrowser:true});
+  const imgs=blobs.filter(Boolean);
+  const which=blobs[0]&&blobs[1]?'1枚目は食品のパッケージ、2枚目は期限の印字です。':blobs[0]?'食品のパッケージの写真です。':'期限の印字の写真です。';
+  const content=[];
+  for(const b of imgs)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:await b64(b)}});
+  content.push({type:'text',text:`日本の食品パッケージの写真です。${which}今日は${ymd(new Date())}です。
+食品名・期限・期限の種類・カテゴリを読み取ってください。
+- name: 短い食品名（例: 明治おいしい牛乳）。読めなければ空文字。
+- expiry: YYYY-MM-DD。「26.12.31」「2026.12.31」は年月日、「R8.12.31」は令和8年=2026年。年が無く月日だけなら今日以降で最も近い日付。「2027.03」のように日が無ければその月の末日。読めなければ空文字。
+- kind: 「消費」の表記があれば消費期限、それ以外は賞味期限。
+- category: 一覧から最も近いもの。`});
+  try{
+    const res=await client.beta.messages.create({
+      model:'claude-opus-5-5',max_tokens:16000,
+      betas:['server-side-fallback-2026-07-01'],fallbacks:'default',
+      output_config:{effort:'low',format:{type:'json_schema',schema:{type:'object',additionalProperties:false,
+        required:['name','expiry','kind','category'],
+        properties:{name:{type:'string'},expiry:{type:'string'},kind:{type:'string',enum:['賞味期限','消費期限']},category:{type:'string',enum:CATS}}}}},
+      messages:[{role:'user',content}]
+    });
+    if(res.stop_reason==='refusal')throw{code:'refusal'};
+    const tb=res.content.find(b=>b.type==='text');
+    if(!tb)throw{code:'empty'};
+    return JSON.parse(tb.text);
+  }catch(e){
+    if(e instanceof Anthropic.AuthenticationError)throw{code:'auth'};
+    if(e instanceof Anthropic.PermissionDeniedError)throw{code:'auth'};
+    if(e instanceof Anthropic.RateLimitError)throw{code:'rate_limited'};
+    if(e instanceof Anthropic.APIConnectionError)throw{code:'network'};
+    if(e instanceof Anthropic.APIStatusError)throw{code:'api',detail:e.message};
+    throw e;
+  }
+}
+
 async function readAI(){
   if(busy)return;
-  const imgs=blobs.filter(Boolean);
-  if(!imgs.length){msg('先に写真を撮ってください',true);return}
-  const sample=await claude.use('sample');
-  if(!sample){msg('この環境では自動読み取りが使えません。手入力してください',true);return}
-  busy=true;$('aiBtn').disabled=true;msg('AIが写真を読み取っています…');
+  if(!blobs[0]&&!blobs[1]){msg('先に写真を撮ってください',true);return}
+  const key=getKey();
+  busy=true;$('aiBtn').disabled=true;msg(key?'Claudeが写真を読み取っています…':'日付を読み取っています…');
   try{
-    const lim=await sample.limits?.();
-    if(lim&&!lim.images)throw{code:'no_images'};
-    const today=ymd(new Date());
-    const which=blobs[0]&&blobs[1]?'1枚目は食品のパッケージ、2枚目は期限の印字です。':blobs[0]?'食品のパッケージの写真です。':'期限の印字の写真です。';
-    const prompt=`あなたは日本の食品パッケージを読む係です。${which}今日は${today}です。
-写真から次をJSONだけで返してください（説明・マークダウン不要）:
-{"name":"食品名（短く。例: 明治おいしい牛乳）","expiry":"YYYY-MM-DD または null","kind":"賞味期限 か 消費期限","category":"${CATS.join('|')} のどれか","found":true/false}
-日付の読み方: 「26.12.31」「2026.12.31」「26 12 31」は年月日。「R8.12.31」は令和8年=2026年。年が無く月日だけなら今日以降で最も近い日付。「2027.03」のように日が無ければその月の末日。「消費」の表記があれば消費期限、それ以外は賞味期限。読めない項目は null。`;
-    const r=await sample.json(prompt,{images:imgs,modelTier:'default'});
-    if(r&&typeof r==='object'){
-      if(r.name&&!$('name').value)$('name').value=String(r.name).slice(0,60);
-      if(r.expiry&&/^\d{4}-\d{2}-\d{2}$/.test(r.expiry)&&parseD(r.expiry))$('exp').value=r.expiry;
-      if(r.kind==='消費期限'||r.kind==='賞味期限')$('kind').value=r.kind;
-      if(CATS.includes(r.category))$('fcat').value=r.category;
-      msg(r.expiry?'読み取りました。内容を確認して保存してください':'期限が読み取れませんでした。日付を手入力するか、もっと近くで撮り直してください',!r.expiry);
-    }else msg('読み取れませんでした。手入力してください',true);
+    const r=key?await readClaude(key):await readOCR();
+    if(r.name&&!$('name').value)$('name').value=String(r.name).slice(0,60);
+    if(r.expiry&&parseD(r.expiry))$('exp').value=r.expiry;
+    if(r.kind==='消費期限'||r.kind==='賞味期限')$('kind').value=r.kind;
+    if(CATS.includes(r.category))$('fcat').value=r.category;
+    if(!r.expiry)msg('期限が読み取れませんでした。日付を手入力するか、印字に近づいて明るい場所で撮り直してください',true);
+    else msg(r.ocr?'日付を読み取りました。食品名を入れて保存してください（読み違いがないか確認を）':'読み取りました。内容を確認して保存してください');
   }catch(e){
-    msg(e?.code==='rate_limited'?'混み合っています。少し待ってからもう一度お試しください':e?.code==='not_granted'?'自動読み取りが許可されていません。手入力してください':e?.code==='no_images'?'この環境では画像の読み取りが使えません。手入力してください':'読み取りに失敗しました。手入力してください',true);
+    const c=e?.code;
+    msg(c==='auth'?'APIキーが正しくないようです。設定を確認してください':c==='rate_limited'?'混み合っています。少し待ってからもう一度お試しください':c==='network'?'通信できませんでした。電波を確認してください':c==='refusal'?'この写真は読み取れませんでした。手入力してください':c==='api'?'読み取りに失敗しました: '+e.detail:'読み取りに失敗しました。手入力してください',true);
   }finally{busy=false;$('aiBtn').disabled=false}
 }
 $('aiBtn').onclick=readAI;
@@ -341,7 +411,56 @@ $('form').addEventListener('submit',e=>{
 
 // refresh day counts after midnight
 setInterval(render,60*60*1000);
-items=lsLoad();render();setSync('この端末に保存中');startSync();
+
+// ---------- settings ----------
+const smsg=(t,err)=>{$('smsg').textContent=t;$('smsg').className='msg'+(err?' err':'')};
+$('setBtn').onclick=()=>{$('key').value=getKey();smsg('');notiLabel();$('sdlg').showModal()};
+$('sclose').onclick=()=>$('sdlg').close();
+$('sform').addEventListener('submit',e=>e.preventDefault());
+$('keySave').onclick=()=>{const v=$('key').value.trim();if(!v){smsg('キーを入力してください',true);return}try{localStorage.setItem(KEY,v);smsg('保存しました。次の読み取りからClaudeを使います')}catch{smsg('保存できませんでした',true)}};
+$('keyDel').onclick=()=>{try{localStorage.removeItem(KEY)}catch{}$('key').value='';smsg('キーを消しました。端末内OCRに戻ります')};
+
+const canNoti='Notification' in window;
+function notiLabel(){
+  const b=$('notiBtn');
+  if(!canNoti){b.textContent='このブラウザは通知に対応していません';b.disabled=true;return}
+  b.textContent=Notification.permission==='granted'?'通知はオンです（テスト送信）':Notification.permission==='denied'?'通知がブロックされています（ブラウザ設定で許可）':'通知を許可する';
+}
+async function notify(test){
+  if(!canNoti||Notification.permission!=='granted')return;
+  const act=Object.values(items).filter(i=>i.state==='active');
+  const bad=act.filter(i=>daysLeft(i.exp)<0),soon=act.filter(i=>{const d=daysLeft(i.exp);return d===0||d===1});
+  if(!bad.length&&!soon.length&&!test)return;
+  const body=[bad.length?`期限切れ ${bad.length}件: ${bad.slice(0,3).map(i=>i.name).join('、')}`:'',soon.length?`明日まで ${soon.length}件: ${soon.slice(0,3).map(i=>i.name).join('、')}`:''].filter(Boolean).join('\n')||'期限が近い食品はありません';
+  const opt={body,icon:'icon-180.png',tag:'fexp'};
+  try{const reg=await navigator.serviceWorker?.getRegistration();if(reg)return reg.showNotification('賞味期限トラッカー',opt);new Notification('賞味期限トラッカー',opt)}catch{}
+}
+$('notiBtn').onclick=async()=>{
+  if(!canNoti)return;
+  if(Notification.permission==='default')await Notification.requestPermission();
+  notiLabel();
+  if(Notification.permission==='granted')notify(true);
+};
+
+$('expBtn').onclick=()=>{
+  const blob=new Blob([JSON.stringify({app:'fexp',v:1,items},null,1)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`賞味期限トラッカー_${ymd(new Date())}.json`;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  smsg('書き出しました');
+};
+$('impF').onchange=async()=>{
+  const f=$('impF').files[0];if(!f)return;
+  try{
+    const j=JSON.parse(await f.text());const src=j&&j.items;
+    if(!src||typeof src!=='object')throw 0;
+    let n=0;for(const k in src){const v=src[k];if(v&&typeof v.id==='string'&&typeof v.name==='string'){items[v.id]={...v,photo:typeof v.photo==='string'&&v.photo.startsWith('data:image/')?v.photo:''};n++}}
+    lsSave();render();smsg(`${n}件を読み込みました`);
+  }catch{smsg('このファイルは読み込めませんでした',true)}
+  $('impF').value='';
+};
+
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+items=lsLoad();render();setTimeout(()=>notify(false),1500);
 }
 </script>
 </body>
