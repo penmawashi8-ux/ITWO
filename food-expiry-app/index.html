@@ -104,6 +104,23 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
 .btns button,.btns label.b{background:var(--card);border:2px solid var(--line);flex:1 1 auto;display:inline-flex;align-items:center;justify-content:center;min-height:44px;border-radius:12px;font-weight:700;cursor:pointer;padding:0 14px}
 .btns .pri{background:var(--red);border-color:var(--red);color:#fff}
 .mode{display:inline-block;font-size:13px;font-weight:700;padding:2px 10px;border-radius:10px;background:var(--card)}
+#scan{position:fixed;inset:0;z-index:20;background:#000;color:#fff;overflow:hidden}
+#scan[hidden]{display:none}
+#sv{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.sTop{position:absolute;top:0;left:0;right:0;padding:calc(10px + env(safe-area-inset-top)) 12px 24px;display:flex;justify-content:space-between;gap:8px;background:linear-gradient(rgba(0,0,0,.65),transparent)}
+.sTop button,.sRow button{background:rgba(255,255,255,.2);color:#fff}
+.sTop button.on{background:var(--yel);color:#1d1b1a}
+#sBox{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);width:min(86vw,560px);aspect-ratio:3.2;border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 9999px rgba(0,0,0,.5);display:none;transition:border-color .2s}
+#scan[data-step=date] #sBox{display:block}
+#sBox.hit{border-color:var(--yel);border-width:5px}
+.sBot{position:absolute;left:0;right:0;bottom:0;padding:40px 16px calc(20px + env(safe-area-inset-bottom));display:grid;gap:10px;justify-items:center;text-align:center;background:linear-gradient(transparent,rgba(0,0,0,.75))}
+#sT{font-family:"M PLUS Rounded 1c","Noto Sans JP",sans-serif;font-size:22px;font-weight:800;line-height:1.2}
+#sHint{font-size:14px;opacity:.9}
+#sStat{font-size:16px;font-weight:700;min-height:1.4em;color:var(--yel)}
+#sShut{width:78px;height:78px;border-radius:50%;background:#fff;border:6px solid rgba(255,255,255,.45);background-clip:padding-box;padding:0}
+#sShut:active{transform:scale(.94)}
+.sRow{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 @media(max-width:520px){.sum{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(prefers-reduced-motion:no-preference){.it{transition:transform .15s}.it:hover{transform:translateY(-2px)}}
 </style>
@@ -193,6 +210,23 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
     </div>
   </form>
 </dialog>
+
+<div id="scan" hidden>
+  <video id="sv" playsinline muted autoplay></video>
+  <div id="sBox"></div>
+  <div id="flash"></div>
+  <div class="sTop">
+    <button type="button" id="sClose">× 閉じる</button>
+    <div class="sRow"><button type="button" id="sTorch" hidden>ライト</button><button type="button" id="sPick">写真から選ぶ</button></div>
+  </div>
+  <div class="sBot">
+    <div id="sT"></div>
+    <div id="sHint"></div>
+    <div id="sStat" aria-live="polite"></div>
+    <button type="button" id="sShut" aria-label="撮影"></button>
+    <div class="sRow"><button type="button" id="sSkip">スキップ</button></div>
+  </div>
+</div>
 
 <div id="toast" role="status"><span id="tMsg"></span><button id="tUndo">元に戻す</button></div>
 
@@ -307,7 +341,7 @@ function openDlg(it){
   msg('');$('dlg').showModal();
 }
 function msg(t,err){$('msg').textContent=t;$('msg').className='msg'+(err?' err':'')}
-$('addBtn').onclick=()=>openDlg();
+$('addBtn').onclick=()=>startScan();
 $('close').onclick=()=>$('dlg').close();
 
 async function resize(file,max,q){
@@ -627,6 +661,106 @@ $('form').addEventListener('submit',e=>{
   $('dlg').close();
   toast(`「${name}」を${was?'更新':'登録'}しました`,was?(()=>put(was)):(()=>del(base.id)));
 });
+
+// ---------- カメラでかざして読み取る ----------
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const fmtD=d=>{const x=parseD(d);return x?`${x.getFullYear()}年${x.getMonth()+1}月${x.getDate()}日`:d};
+const hasCam=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia);
+let stream=null,scanStep='',scanOn=false,scanVotes=null,scanT0=0,torch=false,pending=null;
+async function startScan(){
+  if(!hasCam)return openDlg();
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false})}
+  catch{openDlg();msg('カメラが使えないため、写真を撮って読み取ります（ブラウザのカメラ許可を確認してください）',true);return}
+  const v=$('sv');v.srcObject=stream;await v.play().catch(()=>{});
+  const tr=stream.getVideoTracks()[0],cap=tr.getCapabilities?.()||{};
+  torch=false;$('sTorch').hidden=!cap.torch;$('sTorch').classList.remove('on');
+  try{if(cap.focusMode?.includes('continuous'))await tr.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch{}
+  pending={food:null,photo:''};
+  $('scan').hidden=false;document.body.style.overflow='hidden';
+  setStep('food');
+}
+function setStep(st){
+  scanStep=st;$('scan').dataset.step=st;$('sStat').textContent='';$('sBox').classList.remove('hit');
+  if(st==='food'){
+    $('sT').textContent='① 食品を撮影';$('sHint').textContent='パッケージの正面を写してボタンを押してください';
+    $('sShut').hidden=false;$('sSkip').textContent='撮らずに次へ';
+  }else{
+    $('sT').textContent='② 期限の日付を枠に合わせる';$('sHint').textContent='かざすだけで自動で読み取ります';
+    $('sShut').hidden=true;$('sSkip').textContent='手入力にする';
+    scanVotes=new Map();scanT0=Date.now();scanLoop();
+  }
+}
+function stopScan(){scanOn=false;stream?.getTracks().forEach(t=>t.stop());stream=null;$('sv').srcObject=null;$('scan').hidden=true;document.body.style.overflow=''}
+// 画面に映っている範囲（box）を、カメラ映像の元の解像度で切り出す
+function grab(box){
+  const v=$('sv'),vw=v.videoWidth,vh=v.videoHeight;if(!vw)return null;
+  const er=v.getBoundingClientRect(),sc=Math.max(er.width/vw,er.height/vh);
+  const ox=er.left+(er.width-vw*sc)/2,oy=er.top+(er.height-vh*sc)/2;
+  let x=0,y=0,w=vw,h=vh;
+  if(box){const r=box.getBoundingClientRect();x=(r.left-ox)/sc;y=(r.top-oy)/sc;w=r.width/sc;h=r.height/sc}
+  x=Math.max(0,x);y=Math.max(0,y);w=Math.min(vw-x,w);h=Math.min(vh-y,h);
+  const c=document.createElement('canvas');c.width=Math.round(w);c.height=Math.round(h);
+  c.getContext('2d').drawImage(v,x,y,w,h,0,0,c.width,c.height);return c;
+}
+const LIVE=[{o:{blur:1,close:2},psm:7},{o:{},psm:7},{o:{blur:1,close:4},psm:6}];
+async function scanLoop(){
+  scanOn=true;let w;
+  $('sStat').textContent='準備しています…';
+  try{w=await getWorker()}catch{$('sStat').textContent='読み取りの準備に失敗しました。電波を確認してください';return}
+  let frame=0;
+  while(scanOn&&scanStep==='date'){
+    const c=grab($('sBox'));if(!c||c.width<20){await sleep(200);continue}
+    frame++;const hits=new Map();
+    for(const ps of LIVE){
+      if(!scanOn||scanStep!=='date')return;
+      await w.setParameters({tessedit_char_whitelist:WL,tessedit_pageseg_mode:String(ps.psm),user_defined_dpi:'300'});
+      const {data}=await w.recognize(prep(c,ps.o));
+      const L=latest(parseDates(data.text));if(L)hits.set(L,(hits.get(L)||0)+1);
+    }
+    if(!scanOn||scanStep!=='date')return;
+    for(const [d,k] of hits){const v=scanVotes.get(d)||{n:0,f:0,last:0};v.n+=k;v.f++;v.last=frame;scanVotes.set(d,v)}
+    for(const [d,v] of scanVotes)if(frame-v.last>5)scanVotes.delete(d); // しばらく出ない候補は捨てる
+    const best=[...scanVotes.entries()].sort((a,b)=>b[1].n-a[1].n)[0];
+    if(best){
+      $('sStat').textContent='読み取り中… '+fmtD(best[0]);
+      // 2フレーム以上で一致、または1フレームの全処理で一致したら確定
+      if((best[1].n>=3&&best[1].f>=2)||best[1].n>=LIVE.length){scanDone(best[0],c);return}
+    }else $('sStat').textContent=Date.now()-scanT0>10000?'読み取れないときは：枠を日付だけに合わせる・少し離す・ライトをつける':'日付を探しています…';
+  }
+}
+async function scanDone(date,c){
+  scanOn=false;navigator.vibrate?.(80);
+  $('sBox').classList.add('hit');$('sStat').textContent='読み取りました：'+fmtD(date);
+  const img=await resize(c,1400,.9);
+  const others=[...scanVotes.entries()].sort((a,b)=>b[1].n-a[1].n).map(e=>e[0]).slice(0,4);
+  await sleep(600);
+  const p=pending;stopScan();
+  openDlg();
+  if(p.food){blobs[0]=p.food;photo=p.photo;setShot(1,p.photo)}
+  blobs[1]=img.blob;setShot(2,img.url);
+  $('exp').value=date;
+  if(others.length>1)showCands(others,date);
+  $('aiBtn').hidden=true;
+  if(getKey()&&p.food){readAI()} // APIキーがあれば食品名もClaudeで読む
+  else{msg('日付を読み取りました。食品名を入れて保存してください');setTimeout(()=>$('name').focus(),100)}
+}
+$('sShut').onclick=async()=>{
+  const c=grab(null);if(!c)return;
+  $('flash').style.opacity=1;setTimeout(()=>$('flash').style.opacity=0,120);
+  const big=await resize(c,1400,.85),th=await resize(c,240,.7);
+  pending.food=big.blob;pending.photo=th.url;
+  setStep('date');
+};
+$('sSkip').onclick=()=>{
+  if(scanStep==='food')return setStep('date');
+  const p=pending;stopScan();openDlg();
+  if(p.food){blobs[0]=p.food;photo=p.photo;setShot(1,p.photo)}
+  msg('期限を入力するか、② をタップして写真から読み取れます');
+};
+$('sClose').onclick=stopScan;
+$('sPick').onclick=()=>{const p=pending;stopScan();openDlg();if(p.food){blobs[0]=p.food;photo=p.photo;setShot(1,p.photo)}};
+$('sTorch').onclick=async()=>{torch=!torch;try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{torch}]})}catch{}$('sTorch').classList.toggle('on',torch)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)stopScan()});
 
 // refresh day counts after midnight
 setInterval(render,60*60*1000);
