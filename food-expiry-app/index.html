@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>賞味期限トラッカー</title>
+<meta name="claude:search" content="食品の写真と賞味期限の印字を撮影すると、AIが食品名と期限を読み取って自動で登録する冷蔵庫の在庫管理アプリ。期限が近い順に並び、期限切れ・今日まで・3日以内を色で知らせる。食べた・捨てたを記録してフードロスを振り返れる。賞味期限管理、冷蔵庫リスト、食品ストック管理。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#141110);--ink:light-dark(#1d1b1a,#f4efe9);--sub:light-dark(#6d6560,#a89f98);
+--red:#e8442e;--redd:light-dark(#e8442e,#b8321f);--yel:#ffc93c;--card:light-dark(#fff6ef,#221c19);--line:light-dark(#f0e2d6,#3a302b);
+--ok:light-dark(#2f7d4f,#6fcf97);--warn:light-dark(#b86e00,#ffc93c);--bad:light-dark(#c62f1c,#ff7b66)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num,.big{font-family:"M PLUS Rounded 1c","Noto Sans JP",sans-serif}
+button,input,select{font:inherit;font-size:16px;color:inherit}
+button{cursor:pointer;min-height:44px;border-radius:12px;border:0;padding:0 16px;font-weight:700}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+header{background:var(--redd);color:#fff;padding:20px 16px 24px}
+.wrap{max-width:1000px;margin:0 auto}
+header h1{margin:0;font-size:clamp(28px,6vw,44px);line-height:1.05;font-weight:800}
+header p{margin:6px 0 16px;opacity:.9}
+.sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.sum button{background:rgba(255,255,255,.14);color:#fff;text-align:left;padding:10px 12px;height:auto;display:block}
+.sum button[aria-pressed=true]{background:#fff;color:var(--red)}
+.sum .num{font-size:clamp(26px,6vw,40px);font-weight:800;line-height:1;display:block}
+.sum small{font-size:13px;font-weight:700}
+.add{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:5;background:var(--yel);color:#1d1b1a;
+  font-size:18px;height:60px;padding:0 24px;border-radius:30px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+main{padding:16px 16px 110px}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.tools input{flex:1 1 200px;min-height:44px;border:2px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg)}
+.tools select{min-height:44px;border:2px solid var(--line);border-radius:12px;padding:0 10px;background:var(--bg)}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.it{display:grid;grid-template-columns:84px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--card);border-radius:16px;padding:10px}
+.it img,.ph{width:84px;height:84px;border-radius:12px;object-fit:cover;background:var(--line);display:grid;place-items:center;color:var(--sub);font-size:13px}
+.it h3{margin:0;font-size:17px;line-height:1.3;overflow-wrap:anywhere}
+.it .meta{font-size:13px;color:var(--sub)}
+.days{text-align:center;min-width:64px}
+.days .big{font-size:30px;font-weight:800;line-height:1;display:block}
+.days small{font-size:13px;font-weight:700}
+.s-bad .days{color:var(--bad)}.s-warn .days{color:var(--warn)}.s-ok .days{color:var(--ok)}
+.s-bad{box-shadow:inset 4px 0 0 var(--bad)}.s-warn{box-shadow:inset 4px 0 0 var(--warn)}
+.acts{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}
+.acts button{flex:1 1 auto;background:var(--bg);border:2px solid var(--line);font-size:14px;min-height:40px;padding:0 10px}
+.acts .eat{background:var(--ok);border-color:var(--ok);color:#fff}
+.empty{text-align:center;color:var(--sub);padding:48px 16px;grid-column:1/-1}
+.empty b{display:block;font-size:20px;color:var(--ink);margin-bottom:6px}
+.stats{margin-top:28px;border-top:2px solid var(--line);padding-top:16px}
+.stats h2{font-size:20px;margin:0 0 8px}
+.bar{display:flex;height:28px;border-radius:14px;overflow:hidden;background:var(--line)}
+.bar i{display:block;height:100%}
+.leg{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin-top:6px;color:var(--sub)}
+.note{font-size:13px;color:var(--sub);margin-top:12px}
+dialog{border:0;border-radius:20px;padding:0;width:min(560px,calc(100% - 24px));max-height:calc(100% - 24px);background:var(--bg);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+.dh{background:var(--redd);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center}
+.dh h2{margin:0;font-size:20px}
+.dh button{background:transparent;color:#fff;font-size:24px;padding:0 8px}
+.db{padding:16px;display:grid;gap:14px}
+.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.shot{position:relative;aspect-ratio:1;border:2px dashed var(--line);border-radius:14px;display:grid;place-items:center;text-align:center;
+  padding:8px;cursor:pointer;overflow:hidden;background:var(--card);font-weight:700;font-size:14px}
+.shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.shot input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.shot span{position:relative}.shot small{display:block;font-weight:400;color:var(--sub)}
+.ai{background:var(--yel);color:#1d1b1a}
+.ai[disabled]{opacity:.6}
+.msg{font-size:14px;min-height:1.2em;color:var(--sub)}
+.msg.err{color:var(--bad)}
+label.f{display:grid;gap:4px;font-size:14px;font-weight:700}
+label.f input,label.f select{min-height:44px;border:2px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg);font-weight:400}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.save{background:var(--red);color:#fff;font-size:17px;min-height:52px}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 12px 10px 16px;border-radius:14px;
+  display:none;gap:12px;align-items:center;z-index:9;max-width:calc(100% - 32px)}
+#toast button{background:var(--yel);color:#1d1b1a;min-height:36px}
+.sync{font-size:13px;opacity:.85}
+@media(max-width:520px){.sum{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(prefers-reduced-motion:no-preference){.it{transition:transform .15s}.it:hover{transform:translateY(-2px)}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>賞味期限トラッカー</h1>
+  <p>写真を2枚撮るだけ。食品名と期限はAIが読み取ります。<span class="sync" id="sync">読み込み中…</span></p>
+  <div class="sum" id="sum">
+    <button data-f="bad" aria-pressed="false"><span class="num" id="cBad">0</span><small>期限切れ</small></button>
+    <button data-f="soon" aria-pressed="false"><span class="num" id="cSoon">0</span><small>3日以内</small></button>
+    <button data-f="ok" aria-pressed="false"><span class="num" id="cOk">0</span><small>まだ大丈夫</small></button>
+    <button data-f="all" aria-pressed="true"><span class="num" id="cAll">0</span><small>すべて</small></button>
+  </div>
+</div></header>
+
+<main class="wrap">
+  <div class="tools">
+    <input id="q" type="search" placeholder="食品名で検索" aria-label="食品名で検索">
+    <select id="cat" aria-label="カテゴリ"><option value="">全カテゴリ</option></select>
+  </div>
+  <div id="list"></div>
+  <section class="stats">
+    <h2>食べた・捨てた記録</h2>
+    <div class="bar" id="bar"></div>
+    <div class="leg" id="leg"></div>
+    <p class="note">データはあなたのClaudeアカウントに保存され、本人以外は見られません。スマホとPCで同じリストが表示されます。</p>
+  </section>
+</main>
+
+<button class="add" id="addBtn">＋ 食品を追加</button>
+
+<dialog id="dlg">
+  <form method="dialog" id="form">
+    <div class="dh"><h2 id="dlgT">食品を追加</h2><button type="button" id="close" aria-label="閉じる">×</button></div>
+    <div class="db">
+      <div class="shots">
+        <label class="shot" id="s1"><input type="file" accept="image/*" capture="environment" id="f1"><span>① 食品の写真<small>パッケージ全体</small></span></label>
+        <label class="shot" id="s2"><input type="file" accept="image/*" capture="environment" id="f2"><span>② 期限の印字<small>日付が読めるように近くで</small></span></label>
+      </div>
+      <button type="button" class="ai" id="aiBtn">写真から自動で読み取る</button>
+      <div class="msg" id="msg"></div>
+      <label class="f">食品名<input id="name" required placeholder="例：牛乳"></label>
+      <div class="row2">
+        <label class="f">期限<input id="exp" type="date" required></label>
+        <label class="f">種類<select id="kind"><option>賞味期限</option><option>消費期限</option></select></label>
+      </div>
+      <div class="row2">
+        <label class="f">カテゴリ<select id="fcat"></select></label>
+        <label class="f">数量<input id="qty" type="number" min="1" value="1" inputmode="numeric"></label>
+      </div>
+      <button class="save" id="saveBtn">保存する</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status"><span id="tMsg"></span><button id="tUndo">元に戻す</button></div>
+
+<script>
+{
+const CATS=['乳製品','肉','魚','野菜・果物','卵・豆腐','パン・ご飯','調味料','お菓子','飲み物','冷凍食品','惣菜','その他'];
+const LS='fexp-items-v1';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const parseD=s=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||'');return m?new Date(+m[1],m[2]-1,+m[3]):null};
+const daysLeft=s=>{const d=parseD(s);if(!d)return null;const t=new Date();t.setHours(0,0,0,0);return Math.round((d-t)/864e5)};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+
+let items={};       // id -> item
+let db=null,col=null,mode='local';
+let filter='all',editing=null,photo='',blobs=[null,null],undoFn=null,tTimer;
+
+// ---------- storage ----------
+const lsLoad=()=>{try{return JSON.parse(localStorage.getItem(LS)||'{}')}catch{return{}}};
+const lsSave=()=>{try{localStorage.setItem(LS,JSON.stringify(items))}catch{}};
+async function put(it){
+  items[it.id]=it;render();
+  if(mode==='db'){try{await col.doc(it.id).set(it)}catch(e){setSync('保存に失敗しました。もう一度お試しください',true)}}
+  else lsSave();
+}
+async function del(id){
+  delete items[id];render();
+  if(mode==='db'){try{await col.doc(id).delete()}catch{}}
+  else lsSave();
+}
+function setSync(t,err){const s=$('sync');s.textContent=' '+t;s.style.fontWeight=err?'700':''}
+
+function startSync(){(async()=>{
+  try{
+    const [d,u]=await Promise.all([claude.use('db'),claude.use('user')]);
+    if(!d||!u)return;
+    const id=await u.id();if(!id)return;
+    db=d;col=db.collection('data/users/'+id);
+    const timer=setTimeout(()=>setSync('同期に時間がかかっています…',true),10000);
+    let first=true;
+    col.onSnapshot(snap=>{
+      clearTimeout(timer);
+      const next={};for(const s of snap.docs){const v=s.data();if(v&&v.id)next[v.id]={...v}}
+      if(first&&!snap.metadata?.fromCache){
+        first=false;
+        // move items made on this device before sync started
+        const local=lsLoad();
+        for(const k in local)if(!next[k]){next[k]=local[k];col.doc(k).set(local[k]).catch(()=>{})}
+        try{localStorage.removeItem(LS)}catch{}
+      }
+      mode='db';items=next;render();setSync('アカウントに同期済み');
+    },()=>{clearTimeout(timer);setSync('同期できませんでした（この端末に保存中）',true)});
+  }catch{}
+})()}
+
+// ---------- render ----------
+const status=it=>{const d=daysLeft(it.exp);return d==null?'ok':d<0?'bad':d<=3?'warn':'ok'};
+function render(){
+  const act=Object.values(items).filter(i=>i.state==='active');
+  const n={bad:0,soon:0,ok:0};
+  for(const i of act){const s=status(i);if(s==='bad')n.bad++;else if(s==='warn')n.soon++;else n.ok++}
+  $('cBad').textContent=n.bad;$('cSoon').textContent=n.soon;$('cOk').textContent=n.ok;$('cAll').textContent=act.length;
+  const q=$('q').value.trim().toLowerCase(),c=$('cat').value;
+  const vis=act.filter(i=>{
+    const s=status(i);
+    if(filter==='bad'&&s!=='bad')return false;
+    if(filter==='soon'&&s!=='warn')return false;
+    if(filter==='ok'&&s!=='ok')return false;
+    if(c&&i.cat!==c)return false;
+    return !q||String(i.name).toLowerCase().includes(q);
+  }).sort((a,b)=>(a.exp||'9').localeCompare(b.exp||'9'));
+  $('list').innerHTML=vis.length?vis.map(card).join(''):
+    `<div class="empty"><b>${act.length?'該当する食品はありません':'まだ何も登録されていません'}</b>${act.length?'絞り込みを変えてみてください':'右下の「＋ 食品を追加」から、食品と期限の写真を撮ってください'}</div>`;
+  const done=Object.values(items),e=done.filter(i=>i.state==='eaten').length,t=done.filter(i=>i.state==='tossed').length,tot=e+t;
+  $('bar').innerHTML=tot?`<i style="width:${e/tot*100}%;background:var(--ok)"></i><i style="width:${t/tot*100}%;background:var(--bad)"></i>`:'';
+  $('leg').innerHTML=`<span>食べた <b>${e}</b></span><span>捨てた <b>${t}</b></span>${tot?`<span>食べきり率 <b>${Math.round(e/tot*100)}%</b></span>`:'<span>まだ記録はありません</span>'}`;
+}
+function card(i){
+  const d=daysLeft(i.exp),s=status(i);
+  const big=d==null?'?':d<0?Math.abs(d):d===0?'今日':d;
+  const lab=d==null?'':d<0?'日過ぎ':d===0?'まで':'日';
+  const ex=parseD(i.exp);
+  return `<article class="it s-${s}" data-id="${esc(i.id)}">
+    ${i.photo?`<img src="${esc(i.photo)}" alt="">`:'<div class="ph">写真なし</div>'}
+    <div><h3>${esc(i.name)}${i.qty>1?` ×${esc(i.qty)}`:''}</h3>
+      <div class="meta">${esc(i.kind||'賞味期限')} ${ex?esc(`${ex.getMonth()+1}月${ex.getDate()}日`):'未設定'}${ex&&ex.getFullYear()!==new Date().getFullYear()?esc(`（${ex.getFullYear()}年）`):''}</div>
+      <div class="meta">${esc(i.cat||'')}</div></div>
+    <div class="days"><span class="big">${esc(big)}</span><small>${esc(lab)}</small></div>
+    <div class="acts">
+      <button class="eat" data-a="eaten">${i.qty>1?'1つ食べた':'食べた'}</button>
+      <button data-a="tossed">捨てた</button>
+      <button data-a="edit">編集</button>
+      <button data-a="del">削除</button>
+    </div></article>`;
+}
+
+// ---------- actions ----------
+function toast(t,fn){
+  $('tMsg').textContent=t;undoFn=fn;$('toast').style.display='flex';
+  clearTimeout(tTimer);tTimer=setTimeout(()=>{$('toast').style.display='none';undoFn=null},5000);
+}
+$('tUndo').onclick=()=>{if(undoFn)undoFn();undoFn=null;$('toast').style.display='none'};
+$('list').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-a]');if(!b)return;
+  const id=b.closest('.it').dataset.id,it=items[id];if(!it)return;
+  const prev={...it},a=b.dataset.a;
+  if(a==='edit')return openDlg(it);
+  if(a==='del'){del(id);toast(`「${it.name}」を削除しました`,()=>put(prev));return}
+  if((a==='eaten')&&it.qty>1){
+    put({...it,qty:it.qty-1});
+    put({...it,id:uid(),qty:1,state:'eaten',doneAt:Date.now()});
+    toast(`「${it.name}」を1つ食べました`,()=>{put(prev);const last=Object.values(items).filter(x=>x.name===it.name&&x.state==='eaten').sort((x,y)=>y.doneAt-x.doneAt)[0];if(last)del(last.id)});
+    return;
+  }
+  put({...it,state:a,doneAt:Date.now()});
+  toast(`「${it.name}」を${a==='eaten'?'食べた':'捨てた'}に記録しました`,()=>put(prev));
+});
+$('sum').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  filter=b.dataset.f;for(const x of $('sum').children)x.setAttribute('aria-pressed',x===b);render();
+});
+$('q').addEventListener('input',render);
+$('cat').addEventListener('change',render);
+$('cat').innerHTML+=CATS.map(c=>`<option>${c}</option>`).join('');
+$('fcat').innerHTML=CATS.map(c=>`<option>${c}</option>`).join('');
+
+// ---------- dialog ----------
+function setShot(n,url){
+  const el=$('s'+n);el.querySelector('img')?.remove();
+  if(url){const im=new Image();im.src=url;im.alt='';el.prepend(im)}
+}
+function openDlg(it){
+  editing=it||null;blobs=[null,null];photo=it?.photo||'';
+  $('dlgT').textContent=it?'食品を編集':'食品を追加';
+  $('name').value=it?.name||'';$('exp').value=it?.exp||'';$('kind').value=it?.kind||'賞味期限';
+  $('fcat').value=it?.cat||'その他';$('qty').value=it?.qty||1;
+  $('f1').value='';$('f2').value='';setShot(1,photo);setShot(2,'');
+  msg('');$('dlg').showModal();
+}
+function msg(t,err){$('msg').textContent=t;$('msg').className='msg'+(err?' err':'')}
+$('addBtn').onclick=()=>openDlg();
+$('close').onclick=()=>$('dlg').close();
+
+async function resize(file,max,q){
+  const bmp=await createImageBitmap(file);
+  const s=Math.min(1,max/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close?.();
+  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',q));
+  return {blob,url:c.toDataURL('image/jpeg',q)};
+}
+async function onPick(n){
+  const f=$('f'+n).files[0];if(!f)return;
+  try{
+    const big=await resize(f,1400,.85);blobs[n-1]=big.blob;
+    if(n===1){const th=await resize(f,240,.7);photo=th.url;setShot(1,th.url)}else setShot(2,big.url);
+    if(blobs[0]&&blobs[1])readAI();
+    else msg(n===1?'次は ② 期限の印字を撮ってください':'① 食品の写真も撮ると名前も読み取れます');
+  }catch{msg('この画像は読み込めませんでした。JPEGかPNGでお試しください',true)}
+}
+$('f1').onchange=()=>onPick(1);$('f2').onchange=()=>onPick(2);
+
+let busy=false;
+async function readAI(){
+  if(busy)return;
+  const imgs=blobs.filter(Boolean);
+  if(!imgs.length){msg('先に写真を撮ってください',true);return}
+  const sample=await claude.use('sample');
+  if(!sample){msg('この環境では自動読み取りが使えません。手入力してください',true);return}
+  busy=true;$('aiBtn').disabled=true;msg('AIが写真を読み取っています…');
+  try{
+    const lim=await sample.limits?.();
+    if(lim&&!lim.images)throw{code:'no_images'};
+    const today=ymd(new Date());
+    const which=blobs[0]&&blobs[1]?'1枚目は食品のパッケージ、2枚目は期限の印字です。':blobs[0]?'食品のパッケージの写真です。':'期限の印字の写真です。';
+    const prompt=`あなたは日本の食品パッケージを読む係です。${which}今日は${today}です。
+写真から次をJSONだけで返してください（説明・マークダウン不要）:
+{"name":"食品名（短く。例: 明治おいしい牛乳）","expiry":"YYYY-MM-DD または null","kind":"賞味期限 か 消費期限","category":"${CATS.join('|')} のどれか","found":true/false}
+日付の読み方: 「26.12.31」「2026.12.31」「26 12 31」は年月日。「R8.12.31」は令和8年=2026年。年が無く月日だけなら今日以降で最も近い日付。「2027.03」のように日が無ければその月の末日。「消費」の表記があれば消費期限、それ以外は賞味期限。読めない項目は null。`;
+    const r=await sample.json(prompt,{images:imgs,modelTier:'default'});
+    if(r&&typeof r==='object'){
+      if(r.name&&!$('name').value)$('name').value=String(r.name).slice(0,60);
+      if(r.expiry&&/^\d{4}-\d{2}-\d{2}$/.test(r.expiry)&&parseD(r.expiry))$('exp').value=r.expiry;
+      if(r.kind==='消費期限'||r.kind==='賞味期限')$('kind').value=r.kind;
+      if(CATS.includes(r.category))$('fcat').value=r.category;
+      msg(r.expiry?'読み取りました。内容を確認して保存してください':'期限が読み取れませんでした。日付を手入力するか、もっと近くで撮り直してください',!r.expiry);
+    }else msg('読み取れませんでした。手入力してください',true);
+  }catch(e){
+    msg(e?.code==='rate_limited'?'混み合っています。少し待ってからもう一度お試しください':e?.code==='not_granted'?'自動読み取りが許可されていません。手入力してください':e?.code==='no_images'?'この環境では画像の読み取りが使えません。手入力してください':'読み取りに失敗しました。手入力してください',true);
+  }finally{busy=false;$('aiBtn').disabled=false}
+}
+$('aiBtn').onclick=readAI;
+
+$('form').addEventListener('submit',e=>{
+  e.preventDefault();
+  const name=$('name').value.trim(),exp=$('exp').value;
+  if(!name||!exp){msg('食品名と期限を入れてください',true);return}
+  const was=editing,base=was||{id:uid(),state:'active',createdAt:Date.now()};
+  put({...base,name,exp,kind:$('kind').value,cat:$('fcat').value,qty:Math.max(1,parseInt($('qty').value)||1),photo});
+  $('dlg').close();
+  toast(`「${name}」を${was?'更新':'登録'}しました`,was?(()=>put(was)):(()=>del(base.id)));
+});
+
+// refresh day counts after midnight
+setInterval(render,60*60*1000);
+items=lsLoad();render();setSync('この端末に保存中');startSync();
+}
+</script>
+</body>
+</html>
