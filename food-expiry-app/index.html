@@ -170,7 +170,7 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
       <div><span class="mode" id="modeTag"></span></div>
       <div class="msg" id="msg"></div>
       <div class="cands" id="cands"></div>
-      <label class="f">食品名<input id="name" required placeholder="例：牛乳"></label>
+      <label class="f">食品名（任意）<input id="name" placeholder="例：牛乳　空欄でも保存できます"></label>
       <div class="row2">
         <label class="f">期限<input id="exp" type="date" required></label>
         <label class="f">種類<select id="kind"><option>賞味期限</option><option>消費期限</option></select></label>
@@ -240,6 +240,8 @@ const pad=n=>String(n).padStart(2,'0');
 const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const parseD=s=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||'');return m?new Date(+m[1],m[2]-1,+m[3]):null};
 const daysLeft=s=>{const d=parseD(s);if(!d)return null;const t=new Date();t.setHours(0,0,0,0);return Math.round((d-t)/864e5)};
+// 表示用の名前：未入力ならカテゴリ名、それもなければ「名前なし」
+const dn=i=>i.name||(i.cat&&i.cat!=='その他'?i.cat:'名前なし');
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 
 let items={};       // id -> item
@@ -268,7 +270,7 @@ function render(){
     if(filter==='soon'&&s!=='warn')return false;
     if(filter==='ok'&&s!=='ok')return false;
     if(c&&i.cat!==c)return false;
-    return !q||String(i.name).toLowerCase().includes(q);
+    return !q||String(dn(i)).toLowerCase().includes(q);
   }).sort((a,b)=>(a.exp||'9').localeCompare(b.exp||'9'));
   $('list').innerHTML=vis.length?vis.map(card).join(''):
     `<div class="empty"><b>${act.length?'該当する食品はありません':'まだ何も登録されていません'}</b>${act.length?'絞り込みを変えてみてください':'右下の「＋ 食品を追加」から、食品と期限の写真を撮ってください'}</div>`;
@@ -283,7 +285,7 @@ function card(i){
   const ex=parseD(i.exp);
   return `<article class="it s-${s}" data-id="${esc(i.id)}">
     ${i.photo?`<img src="${esc(i.photo)}" alt="">`:'<div class="ph">写真なし</div>'}
-    <div><h3>${esc(i.name)}${i.qty>1?` ×${esc(i.qty)}`:''}</h3>
+    <div><h3>${esc(dn(i))}${i.qty>1?` ×${esc(i.qty)}`:''}</h3>
       <div class="meta">${esc(i.kind||'賞味期限')} ${ex?esc(`${ex.getMonth()+1}月${ex.getDate()}日`):'未設定'}${ex&&ex.getFullYear()!==new Date().getFullYear()?esc(`（${ex.getFullYear()}年）`):''}</div>
       <div class="meta">${esc(i.cat||'')}</div></div>
     <div class="days"><span class="big">${esc(big)}</span><small>${esc(lab)}</small></div>
@@ -306,15 +308,16 @@ $('list').addEventListener('click',e=>{
   const id=b.closest('.it').dataset.id,it=items[id];if(!it)return;
   const prev={...it},a=b.dataset.a;
   if(a==='edit')return openDlg(it);
-  if(a==='del'){del(id);toast(`「${it.name}」を削除しました`,()=>put(prev));return}
+  if(a==='del'){del(id);toast(`「${dn(it)}」を削除しました`,()=>put(prev));return}
   if((a==='eaten')&&it.qty>1){
+    const eid=uid();
     put({...it,qty:it.qty-1});
-    put({...it,id:uid(),qty:1,state:'eaten',doneAt:Date.now()});
-    toast(`「${it.name}」を1つ食べました`,()=>{put(prev);const last=Object.values(items).filter(x=>x.name===it.name&&x.state==='eaten').sort((x,y)=>y.doneAt-x.doneAt)[0];if(last)del(last.id)});
+    put({...it,id:eid,qty:1,state:'eaten',doneAt:Date.now()});
+    toast(`「${dn(it)}」を1つ食べました`,()=>{put(prev);del(eid)});
     return;
   }
   put({...it,state:a,doneAt:Date.now()});
-  toast(`「${it.name}」を${a==='eaten'?'食べた':'捨てた'}に記録しました`,()=>put(prev));
+  toast(`「${dn(it)}」を${a==='eaten'?'食べた':'捨てた'}に記録しました`,()=>put(prev));
 });
 $('sum').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;
@@ -639,7 +642,7 @@ async function readAI(){
     if(r.kind==='消費期限'||r.kind==='賞味期限')$('kind').value=r.kind;
     if(CATS.includes(r.category))$('fcat').value=r.category;
     if(!r.expiry)msg('期限が読み取れませんでした。日付を手入力するか、印字に近づいて明るい場所で撮り直してください',true);
-    else msg(r.ocr?'日付を読み取りました。食品名を入れて保存してください（読み違いがないか確認を）':'読み取りました。内容を確認して保存してください');
+    else msg(r.ocr?'日付を読み取りました。読み違いがないか確認して保存してください':'読み取りました。内容を確認して保存してください');
   }catch(e){
     const c=e?.code;
     msg(c==='auth'?'APIキーが正しくないようです。設定を確認してください':c==='rate_limited'?'混み合っています。少し待ってからもう一度お試しください':c==='network'?'通信できませんでした。電波を確認してください':c==='refusal'?'この写真は読み取れませんでした。手入力してください':c==='api'?'読み取りに失敗しました: '+e.detail:'読み取りに失敗しました。手入力してください',true);
@@ -655,11 +658,11 @@ $('cands').addEventListener('click',e=>{const b=e.target.closest('button[data-d]
 $('form').addEventListener('submit',e=>{
   e.preventDefault();
   const name=$('name').value.trim(),exp=$('exp').value;
-  if(!name||!exp){msg('食品名と期限を入れてください',true);return}
+  if(!exp){msg('期限を入れてください',true);return}
   const was=editing,base=was||{id:uid(),state:'active',createdAt:Date.now()};
   put({...base,name,exp,kind:$('kind').value,cat:$('fcat').value,qty:Math.max(1,parseInt($('qty').value)||1),photo});
   $('dlg').close();
-  toast(`「${name}」を${was?'更新':'登録'}しました`,was?(()=>put(was)):(()=>del(base.id)));
+  toast(`「${name||'食品'}」を${was?'更新':'登録'}しました`,was?(()=>put(was)):(()=>del(base.id)));
 });
 
 // ---------- カメラでかざして読み取る ----------
@@ -742,7 +745,7 @@ async function scanDone(date,c){
   if(others.length>1)showCands(others,date);
   $('aiBtn').hidden=true;
   if(getKey()&&p.food){readAI()} // APIキーがあれば食品名もClaudeで読む
-  else{msg('日付を読み取りました。食品名を入れて保存してください');setTimeout(()=>$('name').focus(),100)}
+  else msg('日付を読み取りました。このまま保存できます（食品名は任意）');
 }
 $('sShut').onclick=async()=>{
   const c=grab(null);if(!c)return;
@@ -784,7 +787,7 @@ async function notify(test){
   const act=Object.values(items).filter(i=>i.state==='active');
   const bad=act.filter(i=>daysLeft(i.exp)<0),soon=act.filter(i=>{const d=daysLeft(i.exp);return d===0||d===1});
   if(!bad.length&&!soon.length&&!test)return;
-  const body=[bad.length?`期限切れ ${bad.length}件: ${bad.slice(0,3).map(i=>i.name).join('、')}`:'',soon.length?`明日まで ${soon.length}件: ${soon.slice(0,3).map(i=>i.name).join('、')}`:''].filter(Boolean).join('\n')||'期限が近い食品はありません';
+  const body=[bad.length?`期限切れ ${bad.length}件: ${bad.slice(0,3).map(dn).join('、')}`:'',soon.length?`明日まで ${soon.length}件: ${soon.slice(0,3).map(dn).join('、')}`:''].filter(Boolean).join('\n')||'期限が近い食品はありません';
   const opt={body,icon:'icon-180.png',tag:'fexp'};
   try{const reg=await navigator.serviceWorker?.getRegistration();if(reg)return reg.showNotification('賞味期限トラッカー',opt);new Notification('賞味期限トラッカー',opt)}catch{}
 }
