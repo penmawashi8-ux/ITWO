@@ -662,7 +662,6 @@ $('form').addEventListener('submit',e=>{
   const was=editing,base=was||{id:uid(),state:'active',createdAt:Date.now()};
   put({...base,name,exp,kind:$('kind').value,cat:$('fcat').value,qty:Math.max(1,parseInt($('qty').value)||1),photo});
   $('dlg').close();
-  toast(`「${name||'食品'}」を${was?'更新':'登録'}しました`,was?(()=>put(was)):(()=>del(base.id)));
 });
 
 // ---------- カメラでかざして読み取る ----------
