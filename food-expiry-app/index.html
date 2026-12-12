@@ -71,9 +71,21 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .shot input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .shot span{position:relative}.shot small{display:block;font-weight:400;color:var(--sub)}
+.shot:has(img) span{background:rgba(0,0,0,.6);color:#fff;border-radius:8px;padding:2px 8px}.shot:has(img) small{display:none}
 .ai{background:var(--yel);color:#1d1b1a}
 .ai[disabled]{opacity:.6}
+.ai[hidden]{display:none}
 .msg{font-size:14px;min-height:1.2em;color:var(--sub)}
+.crop{display:grid;gap:8px}
+.crop[hidden]{display:none}
+.crop p{margin:0;font-size:14px;font-weight:700}
+.crop p small{display:block;font-weight:400;color:var(--sub)}
+.cw{position:relative;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:12px;overflow:hidden;background:#000;line-height:0}
+.cw canvas{width:100%;height:auto;display:block}
+#sel{position:absolute;border:3px solid var(--yel);box-shadow:0 0 0 9999px rgba(0,0,0,.45);display:none;pointer-events:none}
+.cands{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:14px}
+.cands button{background:var(--card);border:2px solid var(--line);min-height:40px;font-size:15px}
+.cands button.on{border-color:var(--red);color:var(--red)}
 .msg.err{color:var(--bad)}
 label.f{display:grid;gap:4px;font-size:14px;font-weight:700}
 label.f input,label.f select{min-height:44px;border:2px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg);font-weight:400}
@@ -130,11 +142,17 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
     <div class="db">
       <div class="shots">
         <label class="shot" id="s1"><input type="file" accept="image/*" capture="environment" id="f1"><span>① 食品の写真<small>パッケージ全体</small></span></label>
-        <label class="shot" id="s2"><input type="file" accept="image/*" capture="environment" id="f2"><span>② 期限の印字<small>日付が読めるように近くで</small></span></label>
+        <label class="shot" id="s2"><input type="file" accept="image/*" capture="environment" id="f2"><span>② 期限の印字<small>真正面から・影が入らないように</small></span></label>
+      </div>
+      <div class="crop" id="crop" hidden>
+        <p>日付の部分を指でなぞって囲んでください<small>日付だけを囲むと精度が大きく上がります。ロット番号や製造日は入れないのがコツです</small></p>
+        <div class="cw" id="cw"><canvas id="ccv"></canvas><div id="sel"></div></div>
+        <div class="btns"><button type="button" class="pri" id="cropGo">囲んだ範囲を読み取る</button><button type="button" id="cropAll">写真全体で読み取る</button></div>
       </div>
       <button type="button" class="ai" id="aiBtn">写真から自動で読み取る</button>
       <div><span class="mode" id="modeTag"></span></div>
       <div class="msg" id="msg"></div>
+      <div class="cands" id="cands"></div>
       <label class="f">食品名<input id="name" required placeholder="例：牛乳"></label>
       <div class="row2">
         <label class="f">期限<input id="exp" type="date" required></label>
@@ -285,6 +303,7 @@ function openDlg(it){
   $('fcat').value=it?.cat||'その他';$('qty').value=it?.qty||1;
   $('f1').value='';$('f2').value='';setShot(1,photo);setShot(2,'');
   $('modeTag').textContent=getKey()?'Claudeで読み取り':'端末内OCRで日付を読み取り（設定でAIに切替可）';
+  srcBmp=null;cropCv=null;$('crop').hidden=true;$('aiBtn').hidden=false;$('aiBtn').textContent='写真から自動で読み取る';$('cands').innerHTML='';
   msg('');$('dlg').showModal();
 }
 function msg(t,err){$('msg').textContent=t;$('msg').className='msg'+(err?' err':'')}
@@ -292,23 +311,78 @@ $('addBtn').onclick=()=>openDlg();
 $('close').onclick=()=>$('dlg').close();
 
 async function resize(file,max,q){
-  const bmp=await createImageBitmap(file);
+  const bmp=file instanceof Blob?await createImageBitmap(file):file;
   const s=Math.min(1,max/Math.max(bmp.width,bmp.height));
   const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);
-  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close?.();
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  if(file instanceof Blob)bmp.close?.();
   const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',q));
   return {blob,url:c.toDataURL('image/jpeg',q)};
 }
+
+// ---------- 日付部分の切り抜き ----------
+let srcBmp=null,sel=null; // sel: 元画像上の範囲 {x,y,w,h}
 async function onPick(n){
   const f=$('f'+n).files[0];if(!f)return;
   try{
-    const big=await resize(f,1400,.85);blobs[n-1]=big.blob;
-    if(n===1){const th=await resize(f,240,.7);photo=th.url;setShot(1,th.url)}else setShot(2,big.url);
-    if(blobs[0]&&blobs[1])readAI();
-    else msg(n===1?'次は ② 期限の印字を撮ってください':'① 食品の写真も撮ると名前も読み取れます');
+    if(n===1){
+      const big=await resize(f,1400,.85);blobs[0]=big.blob;
+      const th=await resize(f,240,.7);photo=th.url;setShot(1,th.url);
+      msg(blobs[1]?'':'次は ② 期限の印字を撮ってください');
+      if(blobs[1]&&!$('exp').value)readAI();
+      return;
+    }
+    // 期限の写真：高解像度のまま保持して、範囲指定してもらう
+    const bmp=await createImageBitmap(f);
+    const s=Math.min(1,3000/Math.max(bmp.width,bmp.height));
+    const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close?.();
+    srcBmp=c;sel=null;cropCv=null;
+    const prev=await resize(c,1400,.85);blobs[1]=prev.blob;setShot(2,prev.url);
+    $('cands').innerHTML='';
+    if(getKey()){$('crop').hidden=true;readAI();return} // Claudeは写真全体からでも読める
+    showCrop();msg('');
   }catch{msg('この画像は読み込めませんでした。JPEGかPNGでお試しください',true)}
 }
 $('f1').onchange=()=>onPick(1);$('f2').onchange=()=>onPick(2);
+
+function showCrop(){
+  $('crop').hidden=false;$('aiBtn').hidden=true;
+  const cv=$('ccv'),k=Math.min(1,900/srcBmp.width);
+  cv.width=Math.round(srcBmp.width*k);cv.height=Math.round(srcBmp.height*k);
+  cv.getContext('2d').drawImage(srcBmp,0,0,cv.width,cv.height);
+  $('sel').style.display='none';
+}
+{
+  const cw=$('cw'),box=$('sel');let st=null;
+  const pt=e=>{const r=cw.getBoundingClientRect();return{x:Math.max(0,Math.min(r.width,e.clientX-r.left)),y:Math.max(0,Math.min(r.height,e.clientY-r.top)),r}};
+  cw.addEventListener('pointerdown',e=>{st=pt(e);cw.setPointerCapture(e.pointerId);e.preventDefault()});
+  cw.addEventListener('pointermove',e=>{
+    if(!st)return;const p=pt(e);
+    const x=Math.min(st.x,p.x),y=Math.min(st.y,p.y),w=Math.abs(p.x-st.x),h=Math.abs(p.y-st.y);
+    Object.assign(box.style,{display:'block',left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    const k=srcBmp.width/p.r.width;sel={x:x*k,y:y*k,w:w*k,h:h*k};
+  });
+  const end=()=>{if(!st)return;st=null;if(!sel||sel.w<12||sel.h<8){sel=null;box.style.display='none'}};
+  cw.addEventListener('pointerup',end);cw.addEventListener('pointercancel',end);
+}
+async function useCrop(all){
+  if(!srcBmp)return;
+  if(!all&&!sel){msg('日付の部分を指でなぞって囲んでください',true);return}
+  const r=all||!sel?{x:0,y:0,w:srcBmp.width,h:srcBmp.height}:sel;
+  // 少し余白をつけて切り出す
+  const px=r.w*.04,py=r.h*.12;
+  const x=Math.max(0,r.x-px),y=Math.max(0,r.y-py),w=Math.min(srcBmp.width-x,r.w+px*2),h=Math.min(srcBmp.height-y,r.h+py*2);
+  const c=document.createElement('canvas');c.width=Math.round(w);c.height=Math.round(h);
+  c.getContext('2d').drawImage(srcBmp,x,y,w,h,0,0,c.width,c.height);
+  cropCv=c;cropFull=all||!sel;
+  const out=await resize(c,1400,.9);blobs[1]=out.blob;setShot(2,out.url);
+  $('crop').hidden=true;$('aiBtn').hidden=false;$('aiBtn').textContent='範囲を変えて読み直す';
+  readAI();
+}
+let cropCv=null,cropFull=false;
+$('cropGo').onclick=()=>useCrop(false);
+$('cropAll').onclick=()=>useCrop(true);
 
 let busy=false;
 const SDK='https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk/+esm';
@@ -318,29 +392,165 @@ const lastDay=(y,m)=>new Date(y,m,0).getDate();
 const iso=(y,m,d)=>y+'-'+pad(m)+'-'+pad(d);
 
 // 印字テキストから日付を探す（26.12.31 / 2026.12.31 / R8.12.31 / 2026年12月31日 / 2027.03 など）
-function parseDateText(raw){
+function parseDates(raw){
   const t=raw.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1').replace(/[，、]/g,'.');
   const now=new Date();now.setHours(0,0,0,0);
   const cands=[];
-  const ok=(y,m,d)=>{if(m<1||m>12||d<1||d>lastDay(y,m))return;const dt=new Date(y,m-1,d);if(dt<new Date(now.getFullYear()-1,0,1)||dt>new Date(now.getFullYear()+6,11,31))return;cands.push(iso(y,m,d))};
+  const fix0=v=>[6,8,9].includes(Math.floor(v/10))?v%10:v; // 先頭の 0 を 8・9・6 と読み違えたときの補正
+  const ok=(y,m,d)=>{if(m>12)m=fix0(m);if(d>31)d=fix0(d);if(m<1||m>12||d<1||d>lastDay(y,m))return;const dt=new Date(y,m-1,d);if(dt<new Date(now.getFullYear()-1,0,1)||dt>new Date(now.getFullYear()+6,11,31))return;cands.push(iso(y,m,d))};
   let m;
   const reR=/R\s*(\d{1,2})\s*[.\/\-\s年]\s*(\d{1,2})\s*[.\/\-\s月]\s*(\d{1,2})/g;
   while(m=reR.exec(t))ok(2018+ +m[1],+m[2],+m[3]);
   const re=/(?<!\d)(20\d{2}|\d{2})\s*[.\/\-年 ]\s*(\d{1,2})\s*[.\/\-月 ]\s*(\d{1,2})(?!\d)/g;
-  while(m=re.exec(t)){const y=m[1].length===2?2000+ +m[1]:+m[1];ok(y,+m[2],+m[3])}
+  while(m=re.exec(t)){
+    // 「2027.02 07」のように区切りが混ざるものは、日付の後ろのロット番号などの可能性が高いので除外
+    const seps=m[0].split(/\d+/).slice(1,3).map(x=>x.trim());
+    if(!!seps[0]!==!!seps[1])continue;
+    const y=m[1].length===2?2000+ +m[1]:+m[1];ok(y,+m[2],+m[3])}
   const re8=/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g;
   while(m=re8.exec(t))ok(+m[1],+m[2],+m[3]);
+  if(!cands.length){const re6=/(?<!\d)(\d{2})(\d{2})(\d{2})(?!\d)/g;while(m=re6.exec(t))ok(2000+ +m[1],+m[2],+m[3])}
   if(!cands.length){const reYM=/(?<!\d)(20\d{2})\s*[.\/\-年]\s*(\d{1,2})(?![\d.\/\-])/g;while(m=reYM.exec(t)){const y=+m[1],mo=+m[2];if(mo>=1&&mo<=12)ok(y,mo,lastDay(y,mo))}}
-  return cands.sort().pop()||null;
+  return cands;
+}
+const latest=a=>a.slice().sort().pop()||null;
+
+// ---------- 端末内OCR ----------
+const TJS='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+let worker=null;
+async function getWorker(){
+  if(worker)return worker;
+  await loadScript(TJS);
+  worker=await Tesseract.createWorker('eng',1);
+  return worker;
+}
+// 白黒化などの前処理。印字の点（ドット文字）は少しぼかしてつなげる
+function prep(src,{rot=0,blur=0,bin=true,close=0}={}){
+  const tgtH=src.height<src.width?Math.min(220,src.height*4):Math.min(1600,src.height*3);
+  let k=Math.max(1,Math.min(4,tgtH/src.height));
+  if(src.width*k>2400)k=2400/src.width;
+  if(src.width*k*src.height*k>1.2e6)k=Math.sqrt(1.2e6/(src.width*src.height)); // 大きすぎると遅いので上限
+  const W=Math.round(src.width*k),H=Math.round(src.height*k);
+  const rw=rot%180?H:W,rh=rot%180?W:H,P=24;
+  const c=document.createElement('canvas');c.width=rw+P*2;c.height=rh+P*2;
+  const g=c.getContext('2d',{willReadFrequently:true});
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+  g.save();g.translate(c.width/2,c.height/2);g.rotate(rot*Math.PI/180);
+  g.imageSmoothingQuality='high';g.drawImage(src,-W/2,-H/2,W,H);g.restore();
+  const im=g.getImageData(P,P,rw,rh),d=im.data,n=rw*rh;
+  let gr=new Float32Array(n);
+  for(let i=0;i<n;i++)gr[i]=d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114;
+  for(let r=0;r<blur;r++){ // 3x3 ぼかし
+    const o=new Float32Array(n);
+    for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){let s=0,c2=0;for(let dy=-1;dy<=1;dy++){const yy=y+dy;if(yy<0||yy>=rh)continue;for(let dx=-1;dx<=1;dx++){const xx=x+dx;if(xx<0||xx>=rw)continue;s+=gr[yy*rw+xx];c2++}}o[y*rw+x]=s/c2}
+    gr=o;
+  }
+  // コントラストを広げる（上下2%を切り捨て）
+  const h=new Uint32Array(256);for(let i=0;i<n;i++)h[gr[i]|0]++;
+  let lo=0,hi=255,acc=0;for(;lo<255;lo++){acc+=h[lo];if(acc>n*.02)break}acc=0;for(;hi>0;hi--){acc+=h[hi];if(acc>n*.02)break}
+  const sp=Math.max(1,hi-lo);
+  let sum=0;for(let i=0;i<n;i++){gr[i]=Math.max(0,Math.min(255,(gr[i]-lo)*255/sp));sum+=gr[i]}
+  const inv=sum/n<110; // 暗い背景に明るい文字なら反転
+  if(inv)for(let i=0;i<n;i++)gr[i]=255-gr[i];
+  let th=128;
+  if(bin){ // 大津の二値化
+    const hh=new Uint32Array(256);for(let i=0;i<n;i++)hh[gr[i]|0]++;
+    let tot=0;for(let i=0;i<256;i++)tot+=i*hh[i];
+    let sB=0,wB=0,best=0;for(let t=0;t<256;t++){wB+=hh[t];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=t*hh[t];const mB=sB/wB,mF=(tot-sB)/wF,v=wB*wF*(mB-mF)**2;if(v>best){best=v;th=t}}
+  }
+  let dk=null;
+  if(bin){
+    dk=new Uint8Array(n);for(let i=0;i<n;i++)dk[i]=gr[i]<=th?1:0;
+    // クロージング（膨張→収縮）で点と点のすき間を埋める
+    if(close){dk=morph(dk,rw,rh,close,true);dk=morph(dk,rw,rh,close,false)}
+  }
+  for(let i=0;i<n;i++){const v=bin?(dk[i]?0:255):gr[i];d[i*4]=d[i*4+1]=d[i*4+2]=v;d[i*4+3]=255}
+  g.putImageData(im,P,P);
+  c._k=k;c._P=P;
+  return c;
+}
+
+// 二値画像の膨張(dil=true)・収縮。横→縦の順に幅 2r+1 の窓で判定
+function morph(a,w,h,r,dil){
+  const tmp=new Uint8Array(w*h),out=new Uint8Array(w*h),need=dil?1:2*r+1;
+  for(let y=0;y<h;y++){let s=0;const o=y*w;
+    for(let x=-r;x<w+r;x++){if(x+r<w&&x+r>=0)s+=a[o+x+r];if(x-r-1>=0&&x-r-1<w)s-=a[o+x-r-1];if(x>=0&&x<w)tmp[o+x]=s>=need?1:0}}
+  for(let x=0;x<w;x++){let s=0;
+    for(let y=-r;y<h+r;y++){if(y+r<h&&y+r>=0)s+=tmp[(y+r)*w+x];if(y-r-1>=0&&y-r-1<h)s-=tmp[(y-r-1)*w+x];if(y>=0&&y<h)out[y*w+x]=s>=need?1:0}}
+  return out;
+}
+
+const PASSES=[
+  {o:{bin:false},psm:6},{o:{},psm:6},{o:{blur:1,close:2},psm:6},{o:{blur:1,close:4},psm:7},{o:{blur:1,close:6},psm:6},
+  {o:{close:3},psm:11},{o:{blur:2,close:8},psm:7},
+  {o:{rot:90,close:3},psm:6},{o:{rot:270,close:3},psm:6},{o:{rot:180,close:3},psm:6}
+];
+const WL='0123456789./-:R ';
+// 1つの切り抜きを、前処理を変えながら何度か読み、日付ごとに票を入れる
+async function ocrCrop(w,src,st,limit=PASSES.length){
+  for(const ps of PASSES.slice(0,limit)){
+    st.i++;msg(`日付を読み取っています… ${Math.min(99,Math.round(st.i/st.total*100))}%`);
+    if(ps.o.rot&&st.votes.size)break; // 縦向きの試行は何も見つからないときだけ
+    await w.setParameters({tessedit_char_whitelist:WL,tessedit_pageseg_mode:String(ps.psm),user_defined_dpi:'300'});
+    const {data}=await w.recognize(prep(src,ps.o));
+    st.texts.push(data.text);
+    const arr=parseDates(data.text),L=latest(arr),wt=1+(data.confidence||0)/100;
+    for(const d of arr)st.votes.set(d,(st.votes.get(d)||0)+(d===L?wt:wt*.3));
+    const top=[...st.votes.values()].sort((a,b)=>b-a);
+    if(top[0]>=3.5&&(top.length<2||top[0]>top[1]*2))return true; // 十分に一致したら打ち切り
+  }
+  return false;
+}
+// 写真全体から文字の行らしい場所（明暗の変化が横長に密集している所）を探して切り抜く
+function findLines(src){
+  const K=Math.min(1,480/Math.max(src.width,src.height)),w=Math.round(src.width*K),h=Math.round(src.height*K);
+  const c=document.createElement('canvas');c.width=w;c.height=h;
+  const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(src,0,0,w,h);
+  const d=g.getImageData(0,0,w,h).data,n=w*h;
+  let gr=new Float32Array(n);for(let i=0;i<n;i++)gr[i]=d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114;
+  const sm=new Float32Array(n); // 3x3 平均でノイズを落とす
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){let t=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)t+=gr[(y+dy)*w+x+dx];sm[y*w+x]=t/9}
+  const M=new Float32Array(n);let mean=0;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x,v=Math.abs(sm[i+1]-sm[i-1])+Math.abs(sm[i+w]-sm[i-w]);M[i]=v;mean+=v}
+  mean/=n;let sd=0;for(let i=0;i<n;i++)sd+=(M[i]-mean)**2;sd=Math.sqrt(sd/n);
+  let E=new Uint8Array(n);for(let i=0;i<n;i++)E[i]=M[i]>mean+1.5*sd?1:0;
+  // 文字同士をつなげる：横に広く、縦に少しだけ膨張
+  const rx=Math.max(3,Math.round(w*.02));
+  const hd=new Uint8Array(n);
+  for(let y=0;y<h;y++){let s2=0;const o=y*w;for(let x=-rx;x<w+rx;x++){if(x+rx<w)s2+=E[o+x+rx];if(x-rx-1>=0)s2-=E[o+x-rx-1];if(x>=0&&x<w)hd[o+x]=s2>0?1:0}}
+  // 連結成分を探す
+  const lab=new Int32Array(n).fill(-1),boxes=[],q=new Int32Array(n);
+  for(let i=0;i<n;i++){if(!hd[i]||lab[i]>=0)continue;
+    let qs=0,qe=0;q[qe++]=i;lab[i]=boxes.length;let x0=w,y0=h,x1=0,y1=0,cnt=0;
+    while(qs<qe){const j=q[qs++],x=j%w,y=(j/w)|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;cnt+=E[j];
+      for(const k of [j-1,j+1,j-w,j+w]){if(k<0||k>=n||lab[k]>=0||!hd[k])continue;if((k===j-1&&x===0)||(k===j+1&&x===w-1))continue;lab[k]=boxes.length;q[qe++]=k}}
+    boxes.push({x0,y0,x1,y1,cnt});
+  }
+  const good=boxes.filter(b=>{const bw=b.x1-b.x0+1,bh=b.y1-b.y0+1;return bh>=5&&bw>=bh*1.8&&bh<h*.4&&b.cnt>bw*bh*.08})
+    .map(b=>({...b,score:b.cnt*Math.sqrt(b.y1-b.y0+1)})).sort((a,b)=>b.score-a.score).slice(0,4);
+  return good.map(b=>{
+    const bh=(b.y1-b.y0+1)/K,x=Math.max(0,(b.x0-rx*.5)/K),y=Math.max(0,b.y0/K-bh*.2);
+    const cw=Math.min(src.width-x,(b.x1-b.x0+rx)/K),ch=Math.min(src.height-y,bh*1.4);
+    const cc=document.createElement('canvas');cc.width=Math.round(cw);cc.height=Math.round(ch);
+    cc.getContext('2d').drawImage(src,x,y,cw,ch,0,0,cc.width,cc.height);return cc;
+  });
 }
 
 async function readOCR(){
-  await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
-  const src=blobs[1]||blobs[0];
+  const src=cropCv||srcBmp;
+  if(!src)throw{code:'nodate'};
   msg('日付を読み取っています…（初回は準備に少し時間がかかります）');
-  const {data}=await Tesseract.recognize(src,'eng',{logger:x=>{if(x.status==='recognizing text')msg(`日付を読み取っています… ${Math.round(x.progress*100)}%`)}});
-  const kind=/消費|USE\s*BY/i.test(data.text)?'消費期限':null;
-  return {name:'',expiry:parseDateText(data.text)||'',kind,category:'',ocr:true};
+  const w=await getWorker();
+  const st={votes:new Map(),texts:[],i:0,total:PASSES.length};
+  if(!cropFull){await ocrCrop(w,src,st)}
+  else{
+    const lines=findLines(src);
+    st.total=lines.length*5+3;
+    for(const c of lines)if(await ocrCrop(w,c,st,5))break;
+    if(!st.votes.size)await ocrCrop(w,src,st,3);
+  }
+  const ranked=[...st.votes.entries()].sort((a,b)=>b[1]-a[1]).map(e=>e[0]);
+  return {name:'',expiry:ranked[0]||'',kind:null,category:'',ocr:true,cands:ranked.slice(0,4),raw:st.texts};
 }
 
 async function readClaude(key){
@@ -383,11 +593,15 @@ async function readAI(){
   if(busy)return;
   if(!blobs[0]&&!blobs[1]){msg('先に写真を撮ってください',true);return}
   const key=getKey();
+  if(!key&&!blobs[1]){msg('期限の日付を読み取るには ② 期限の印字を撮ってください',true);return}
+  if(!key&&srcBmp&&!cropCv&&!$('crop').hidden){msg('日付の部分を囲んで「囲んだ範囲を読み取る」を押してください',true);return}
+  $('cands').innerHTML='';
   busy=true;$('aiBtn').disabled=true;msg(key?'Claudeが写真を読み取っています…':'日付を読み取っています…');
   try{
     const r=key?await readClaude(key):await readOCR();
     if(r.name&&!$('name').value)$('name').value=String(r.name).slice(0,60);
     if(r.expiry&&parseD(r.expiry))$('exp').value=r.expiry;
+    if(r.cands&&r.cands.length>1)showCands(r.cands,r.expiry);
     if(r.kind==='消費期限'||r.kind==='賞味期限')$('kind').value=r.kind;
     if(CATS.includes(r.category))$('fcat').value=r.category;
     if(!r.expiry)msg('期限が読み取れませんでした。日付を手入力するか、印字に近づいて明るい場所で撮り直してください',true);
@@ -397,7 +611,12 @@ async function readAI(){
     msg(c==='auth'?'APIキーが正しくないようです。設定を確認してください':c==='rate_limited'?'混み合っています。少し待ってからもう一度お試しください':c==='network'?'通信できませんでした。電波を確認してください':c==='refusal'?'この写真は読み取れませんでした。手入力してください':c==='api'?'読み取りに失敗しました: '+e.detail:'読み取りに失敗しました。手入力してください',true);
   }finally{busy=false;$('aiBtn').disabled=false}
 }
-$('aiBtn').onclick=readAI;
+$('aiBtn').onclick=()=>{if(srcBmp&&!getKey()){showCrop();cropCv=null;msg('日付の部分を囲み直して読み取れます')}else readAI()};
+function showCands(list,cur){
+  const fmt=d=>{const x=parseD(d);return `${x.getFullYear()}年${x.getMonth()+1}月${x.getDate()}日`};
+  $('cands').innerHTML='<span>ほかの候補:</span>'+list.map(d=>`<button type="button" data-d="${esc(d)}" class="${d===cur?'on':''}">${esc(fmt(d))}</button>`).join('');
+}
+$('cands').addEventListener('click',e=>{const b=e.target.closest('button[data-d]');if(!b)return;$('exp').value=b.dataset.d;for(const x of $('cands').querySelectorAll('button'))x.classList.toggle('on',x===b)});
 
 $('form').addEventListener('submit',e=>{
   e.preventDefault();
