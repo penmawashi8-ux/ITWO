@@ -119,6 +119,8 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
 #sStat{font-size:16px;font-weight:700;min-height:1.4em;color:var(--yel)}
 #sShut{width:78px;height:78px;border-radius:50%;background:#fff;border:6px solid rgba(255,255,255,.45);background-clip:padding-box;padding:0}
 #sShut:active{transform:scale(.94)}
+#sUse{background:var(--yel);color:#1d1b1a;font-size:17px;min-height:52px;padding:0 22px;border-radius:26px}
+#sUse[hidden],#sShut[hidden]{display:none}
 .sRow{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 @media(max-width:520px){.sum{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -223,6 +225,7 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
     <div id="sT"></div>
     <div id="sHint"></div>
     <div id="sStat" aria-live="polite"></div>
+    <button type="button" id="sUse" hidden></button>
     <button type="button" id="sShut" aria-label="撮影"></button>
     <div class="sRow"><button type="button" id="sSkip">スキップ</button></div>
   </div>
@@ -682,7 +685,7 @@ async function startScan(){
   setStep('food');
 }
 function setStep(st){
-  scanStep=st;$('scan').dataset.step=st;$('sStat').textContent='';$('sBox').classList.remove('hit');
+  scanStep=st;$('scan').dataset.step=st;$('sStat').textContent='';$('sBox').classList.remove('hit');$('sUse').hidden=true;
   if(st==='food'){
     $('sT').textContent='① 食品を撮影';$('sHint').textContent='パッケージの正面を写してボタンを押してください';
     $('sShut').hidden=false;$('sSkip').textContent='撮らずに次へ';
@@ -705,31 +708,53 @@ function grab(box){
   c.getContext('2d').drawImage(v,x,y,w,h,0,0,c.width,c.height);return c;
 }
 const LIVE=[{o:{blur:1,close:2},psm:7},{o:{},psm:7},{o:{blur:1,close:4},psm:6}];
+// 日付らしきものが読めたコマだけ、追加で読み直して確かめる
+const EXTRA=[{o:{blur:1,close:6},psm:6},{o:{close:3},psm:11},{o:{bin:false},psm:7}];
+let scanBest=null;
+// ピントの合い具合（ラプラシアンの分散）。ぼやけたコマは読み違いが多いので読まない
+function sharpness(c){
+  const W=Math.min(320,c.width),H=Math.max(8,Math.round(c.height*W/c.width));
+  const t=document.createElement('canvas');t.width=W;t.height=H;const g=t.getContext('2d',{willReadFrequently:true});g.drawImage(c,0,0,W,H);
+  const d=g.getImageData(0,0,W,H).data,gr=new Float32Array(W*H);for(let i=0;i<W*H;i++)gr[i]=d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114;
+  let s=0,s2=0,n=0;
+  for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x,l=4*gr[i]-gr[i-1]-gr[i+1]-gr[i-W]-gr[i+W];s+=l;s2+=l*l;n++}
+  return n?s2/n-(s/n)**2:0;
+}
 async function scanLoop(){
-  scanOn=true;let w;
+  scanOn=true;let w;scanBest=null;
   $('sStat').textContent='準備しています…';
   try{w=await getWorker()}catch{$('sStat').textContent='読み取りの準備に失敗しました。電波を確認してください';return}
-  let frame=0;
-  while(scanOn&&scanStep==='date'){
-    const c=grab($('sBox'));if(!c||c.width<20){await sleep(200);continue}
-    frame++;const hits=new Map();
-    for(const ps of LIVE){
-      if(!scanOn||scanStep!=='date')return;
+  const run=async(c,list,hits)=>{
+    for(const ps of list){
+      if(!scanOn||scanStep!=='date')return false;
       await w.setParameters({tessedit_char_whitelist:WL,tessedit_pageseg_mode:String(ps.psm),user_defined_dpi:'300'});
       const {data}=await w.recognize(prep(c,ps.o));
       const L=latest(parseDates(data.text));if(L)hits.set(L,(hits.get(L)||0)+1);
     }
-    if(!scanOn||scanStep!=='date')return;
-    for(const [d,k] of hits){const v=scanVotes.get(d)||{n:0,f:0,last:0};v.n+=k;v.f++;v.last=frame;scanVotes.set(d,v)}
-    for(const [d,v] of scanVotes)if(frame-v.last>5)scanVotes.delete(d); // しばらく出ない候補は捨てる
+    return true;
+  };
+  let top=0;
+  while(scanOn&&scanStep==='date'){
+    const c=grab($('sBox'));if(!c||c.width<20){await sleep(200);continue}
+    const sh=sharpness(c);top=Math.max(top*.97,sh);
+    if(sh<top*.5){await sleep(60);continue} // これまでで一番くっきりしたコマの半分未満なら飛ばす
+    const hits=new Map();
+    if(!await run(c,LIVE,hits))return;
+    if(hits.size&&!await run(c,EXTRA,hits))return;
+    // 一度読めた候補は消さずに残す（手ぶれで読めないコマがあっても失わない）
+    for(const [d,k] of hits){const v=scanVotes.get(d)||{n:0,f:0};v.n+=k;v.f++;v.c=c;scanVotes.set(d,v)}
     const best=[...scanVotes.entries()].sort((a,b)=>b[1].n-a[1].n)[0];
     if(best){
+      scanBest=best;
       $('sStat').textContent='読み取り中… '+fmtD(best[0]);
-      // 2フレーム以上で一致、または1フレームの全処理で一致したら確定
-      if((best[1].n>=3&&best[1].f>=2)||best[1].n>=LIVE.length){scanDone(best[0],c);return}
+      $('sUse').textContent=fmtD(best[0])+' で決定';$('sUse').hidden=false;
+      // 2コマ以上で合計4回、または1コマで5回以上一致したら自動で確定（それより前でもボタンで確定できる）
+      const [d,v]=best;
+      if((v.f>=2&&v.n>=4)||v.n>=5){scanDone(d,v.c);return}
     }else $('sStat').textContent=Date.now()-scanT0>10000?'読み取れないときは：枠を日付だけに合わせる・少し離す・ライトをつける':'日付を探しています…';
   }
 }
+$('sUse').onclick=()=>{if(scanBest&&scanOn)scanDone(scanBest[0],scanBest[1].c)};
 async function scanDone(date,c){
   scanOn=false;navigator.vibrate?.(80);
   $('sBox').classList.add('hit');$('sStat').textContent='読み取りました：'+fmtD(date);
