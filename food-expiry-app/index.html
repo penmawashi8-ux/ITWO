@@ -103,6 +103,8 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 .btns button,.btns label.b{background:var(--card);border:2px solid var(--line);flex:1 1 auto;display:inline-flex;align-items:center;justify-content:center;min-height:44px;border-radius:12px;font-weight:700;cursor:pointer;padding:0 14px}
 .btns .pri{background:var(--red);border-color:var(--red);color:#fff}
+.link{width:100%;min-height:44px;border:2px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg);font-size:14px}
+.badge{display:inline-block;background:var(--ok);color:#fff;font-size:13px;font-weight:700;padding:2px 10px;border-radius:10px}
 .mode{display:inline-block;font-size:13px;font-weight:700;padding:2px 10px;border-radius:10px;background:var(--card)}
 #scan{position:fixed;inset:0;z-index:20;background:#000;color:#fff;overflow:hidden}
 #scan[hidden]{display:none}
@@ -191,6 +193,10 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
     <div class="dh"><h2>設定</h2><button type="button" id="sclose" aria-label="閉じる">×</button></div>
     <div class="db">
       <div class="set" style="border:0;padding:0">
+        <h3>家族と共有</h3>
+        <div id="shareBox"></div>
+      </div>
+      <div class="set">
         <h3>読み取り方法</h3>
         <p>APIキーなし：期限の日付だけを端末内の文字認識（OCR）で読み取ります。無料です。</p>
         <p>AnthropicのAPIキーあり：Claudeが食品名・期限・種類・カテゴリをまとめて読み取ります。精度は高いですが、1回数円程度のAPI料金がかかります。</p>
@@ -209,6 +215,21 @@ label.f input,label.f select{min-height:44px;border:2px solid var(--line);border
         <div class="btns"><button type="button" id="expBtn">書き出す</button><label class="b">読み込む<input type="file" accept="application/json,.json" id="impF" hidden></label></div>
       </div>
       <div class="msg" id="smsg"></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="jdlg">
+  <form id="jform">
+    <div class="dh"><h2>共有リストに参加</h2><button type="button" id="jclose" aria-label="閉じる">×</button></div>
+    <div class="db">
+      <p style="margin:0">共有リンクから開きました。参加すると、リンクを知っている人と同じリストを見たり編集したりできます。</p>
+      <p style="margin:0" id="jcount"></p>
+      <div class="btns" style="display:grid">
+        <button type="button" class="pri" id="jAdd">この端末の食品も入れて参加</button>
+        <button type="button" id="jOnly">この端末の食品は入れずに参加</button>
+        <button type="button" id="jNo">参加しない</button>
+      </div>
     </div>
   </form>
 </dialog>
@@ -255,8 +276,87 @@ const getKey=()=>{try{return localStorage.getItem(KEY)||''}catch{return''}};
 // ---------- storage ----------
 const lsLoad=()=>{try{return JSON.parse(localStorage.getItem(LS)||'{}')}catch{return{}}};
 const lsSave=()=>{try{localStorage.setItem(LS,JSON.stringify(items));setSync('')}catch{setSync('保存できませんでした。端末の空き容量を確認してください',true)}};
-function put(it){items[it.id]=it;render();lsSave()}
-function del(id){delete items[id];render();lsSave()}
+// ---------- 共有（家族とリストを共有） ----------
+const SK='fexp-share',OK='fexp-ops';
+let listId=(()=>{try{return localStorage.getItem(SK)||''}catch{return''}})();
+let ops=(()=>{try{return JSON.parse(localStorage.getItem(OK)||'[]')}catch{return[]}})();
+let etag='',flushing=false,syncErr=false;
+const saveOps=()=>{try{localStorage.setItem(OK,JSON.stringify(ops))}catch{}};
+const photoSrc=i=>i.pid?'api/photo?p='+encodeURIComponent(i.pid):i.photo||'';
+const rid=n=>{const a='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789',b=crypto.getRandomValues(new Uint8Array(n));return [...b].map(x=>a[x%62]).join('')};
+const shareUrl=()=>location.origin+location.pathname+'#join='+listId;
+function syncLabel(){
+  if(!listId)return setSync('');
+  setSync(syncErr?'共有中・オフライン（つながったら同期します）':ops.length||flushing?'共有中・同期しています…':'共有中・同期済み',syncErr);
+}
+function queue(op){if(!listId)return;ops.push(op);saveOps();syncLabel();clearTimeout(queue.t);queue.t=setTimeout(flush,300)}
+// サーバーの内容に、まだ送れていない自分の変更を重ねる
+function applyLocal(srv){
+  const out={};for(const [k,v] of Object.entries(srv.items||{}))out[k]={...v,photo:''};
+  for(const op of ops){if(op.t==='put')out[op.item.id]={...op.item};else if(op.t==='del')delete out[op.id]}
+  return out;
+}
+async function upPhoto(dataUrl){
+  const b=await (await fetch(dataUrl)).blob();
+  const r=await fetch('api/photo',{method:'POST',body:b,headers:{'content-type':'image/jpeg'}});
+  if(!r.ok)throw new Error('photo');
+  return (await r.json()).pid;
+}
+async function flush(){
+  if(!listId||flushing||!ops.length)return;
+  flushing=true;syncLabel();
+  try{
+    const sending=ops.slice(),n=sending.length;
+    for(const op of sending){ // 写真は先にアップロードして、IDだけを送る
+      if(op.t==='put'&&op.item.photo&&!op.item.pid){
+        const pid=await upPhoto(op.item.photo);
+        for(const o of ops)if(o.t==='put'&&o.item.id===op.item.id&&o.item.photo===op.item.photo){o.item.pid=pid;o.item.photo=''}
+        if(items[op.item.id]&&!items[op.item.id].pid){items[op.item.id].pid=pid;items[op.item.id].photo=''}
+        saveOps();
+      }
+    }
+    const body=JSON.stringify({ops:ops.slice(0,n).map(o=>o.t==='put'?{t:'put',item:{...o.item,photo:''}}:o)});
+    const r=await fetch('api/list?l='+listId,{method:'POST',headers:{'content-type':'application/json'},body});
+    if(!r.ok)throw new Error('sync '+r.status);
+    const srv=await r.json();etag=r.headers.get('etag')||'';
+    ops=ops.slice(n);saveOps();
+    items=applyLocal(srv);lsSave();render();syncErr=false;
+  }catch(e){syncErr=true;setTimeout(flush,15000)}
+  finally{flushing=false;syncLabel();if(ops.length&&!syncErr)flush()}
+}
+async function pull(){
+  if(!listId||flushing||document.hidden)return;
+  try{
+    const r=await fetch('api/list?l='+listId,{headers:etag?{'if-none-match':etag}:{},cache:'no-store'});
+    if(r.status===304){syncErr=false;syncLabel();return}
+    if(!r.ok)throw new Error('pull '+r.status);
+    const srv=await r.json();etag=r.headers.get('etag')||'';
+    if(flushing)return;
+    items=applyLocal(srv);lsSave();render();syncErr=false;
+  }catch{syncErr=true}
+  syncLabel();
+}
+setInterval(pull,15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){pull();flush()}});
+addEventListener('online',()=>{flush();pull()});
+
+function startShare(addLocal){
+  // この端末の食品を共有リストに入れる
+  if(addLocal)for(const it of Object.values(items))ops.push({t:'put',item:{...it,updatedAt:it.updatedAt||Date.now()}});
+  else{try{localStorage.setItem('fexp-items-before-share',JSON.stringify(items))}catch{}items={}}
+  saveOps();etag='';
+  try{localStorage.setItem(SK,listId)}catch{}
+  render();shareUI();syncLabel();
+  if(ops.length)flush();else pull();
+}
+function leaveShare(){
+  listId='';ops=[];saveOps();etag='';syncErr=false;
+  try{localStorage.removeItem(SK)}catch{}
+  shareUI();syncLabel();
+}
+
+function put(it){it={...it,updatedAt:Date.now()};items[it.id]=it;render();lsSave();queue({t:'put',item:it})}
+function del(id){delete items[id];render();lsSave();queue({t:'del',id,at:Date.now()})}
 function setSync(t,err){const s=$('sync');s.textContent=t?' '+t:'';s.style.fontWeight=err?'700':''}
 
 // ---------- render ----------
@@ -287,7 +387,7 @@ function card(i){
   const lab=d==null?'':d<0?'日過ぎ':d===0?'まで':'日';
   const ex=parseD(i.exp);
   return `<article class="it s-${s}" data-id="${esc(i.id)}">
-    ${i.photo?`<img src="${esc(i.photo)}" alt="">`:'<div class="ph">写真なし</div>'}
+    ${photoSrc(i)?`<img src="${esc(photoSrc(i))}" alt="" loading="lazy">`:'<div class="ph">写真なし</div>'}
     <div><h3>${esc(dn(i))}${i.qty>1?` ×${esc(i.qty)}`:''}</h3>
       <div class="meta">${esc(i.kind||'賞味期限')} ${ex?esc(`${ex.getMonth()+1}月${ex.getDate()}日`):'未設定'}${ex&&ex.getFullYear()!==new Date().getFullYear()?esc(`（${ex.getFullYear()}年）`):''}</div>
       <div class="meta">${esc(i.cat||'')}</div></div>
@@ -337,11 +437,11 @@ function setShot(n,url){
   if(url){const im=new Image();im.src=url;im.alt='';el.prepend(im)}
 }
 function openDlg(it){
-  editing=it||null;blobs=[null,null];photo=it?.photo||'';
+  editing=it||null;blobs=[null,null];photo=it?.photo||'';const shown=it?photoSrc(it):'';
   $('dlgT').textContent=it?'食品を編集':'食品を追加';
   $('name').value=it?.name||'';$('exp').value=it?.exp||'';$('kind').value=it?.kind||'賞味期限';
   $('fcat').value=it?.cat||'その他';$('qty').value=it?.qty||1;
-  $('f1').value='';$('f2').value='';setShot(1,photo);setShot(2,'');
+  $('f1').value='';$('f2').value='';setShot(1,shown);setShot(2,'');
   $('modeTag').textContent=getKey()?'Claudeで読み取り':'端末内OCRで日付を読み取り（設定でAIに切替可）';
   srcBmp=null;cropCv=null;$('crop').hidden=true;$('aiBtn').hidden=false;$('aiBtn').textContent='写真から自動で読み取る';$('cands').innerHTML='';
   msg('');$('dlg').showModal();
@@ -663,7 +763,8 @@ $('form').addEventListener('submit',e=>{
   const name=$('name').value.trim(),exp=$('exp').value;
   if(!exp){msg('期限を入れてください',true);return}
   const was=editing,base=was||{id:uid(),state:'active',createdAt:Date.now()};
-  put({...base,name,exp,kind:$('kind').value,cat:$('fcat').value,qty:Math.max(1,parseInt($('qty').value)||1),photo});
+  const newPhoto=photo&&photo!==base.photo;
+  put({...base,name,exp,kind:$('kind').value,cat:$('fcat').value,qty:Math.max(1,parseInt($('qty').value)||1),photo:newPhoto?photo:(base.pid?'':photo),pid:newPhoto?'':(base.pid||'')});
   $('dlg').close();
 });
 
@@ -794,7 +895,43 @@ setInterval(render,60*60*1000);
 
 // ---------- settings ----------
 const smsg=(t,err)=>{$('smsg').textContent=t;$('smsg').className='msg'+(err?' err':'')};
-$('setBtn').onclick=()=>{$('key').value=getKey();smsg('');notiLabel();$('sdlg').showModal()};
+$('setBtn').onclick=()=>{$('key').value=getKey();smsg('');notiLabel();shareUI();$('sdlg').showModal()};
+function shareUI(){
+  const b=$('shareBox');
+  if(!listId){
+    b.innerHTML=`<p>共有リストを作ってリンクを送ると、家族など他の人と同じリストを見たり編集したりできます。ログインは不要です。</p>
+      <p>共有リンクをもらった場合は、そのリンクを開くと参加できます。</p>
+      <div class="btns"><button type="button" class="pri" id="shMake">共有リストを作る</button></div>`;
+    $('shMake').onclick=()=>{listId=rid(24);startShare(true);smsg('共有リストを作りました。リンクを送ってください')};
+  }else{
+    b.innerHTML=`<p><span class="badge">共有中</span> このリンクを知っている人は誰でも、このリストを見たり編集したりできます。</p>
+      <input class="link" id="shLink" readonly>
+      <div class="btns"><button type="button" class="pri" id="shCopy">リンクをコピー</button>${navigator.share?'<button type="button" id="shSend">送る</button>':''}</div>
+      <div class="btns"><button type="button" id="shLeave">共有をやめる</button></div>`;
+    $('shLink').value=shareUrl();
+    $('shCopy').onclick=async()=>{try{await navigator.clipboard.writeText(shareUrl());smsg('コピーしました')}catch{$('shLink').select();smsg('リンクを長押ししてコピーしてください')}};
+    if(navigator.share)$('shSend').onclick=()=>navigator.share({title:'賞味期限トラッカー',text:'冷蔵庫の食品リストを共有します',url:shareUrl()}).catch(()=>{});
+    $('shLeave').onclick=()=>{
+      const t=$('shLeave');
+      if(!t.dataset.ok){t.dataset.ok=1;t.textContent='本当にやめる（この端末には今の内容が残ります）';return}
+      leaveShare();smsg('共有をやめました。この端末には今の内容が残っています');
+    };
+  }
+}
+// 共有リンク（#join=ID）から開いたとき
+function checkJoin(){
+  const m=/^#join=([A-Za-z0-9]{20,40})$/.exec(location.hash);if(!m)return;
+  history.replaceState(null,'',location.pathname+location.search);
+  if(m[1]===listId){setSync('この共有リストに参加済みです');return}
+  const n=Object.values(items).filter(i=>i.state==='active').length;
+  $('jcount').textContent=n?`この端末には今 ${n} 件の食品があります。`:'';
+  $('jAdd').hidden=!n;
+  const go=add=>{$('jdlg').close();if(listId)leaveShare();listId=m[1];startShare(add)};
+  $('jAdd').onclick=()=>go(true);$('jOnly').onclick=()=>go(false);
+  $('jNo').onclick=$('jclose').onclick=()=>$('jdlg').close();
+  $('jdlg').showModal();
+}
+addEventListener('hashchange',checkJoin);
 $('sclose').onclick=()=>$('sdlg').close();
 $('sform').addEventListener('submit',e=>e.preventDefault());
 $('keySave').onclick=()=>{const v=$('key').value.trim();if(!v){smsg('キーを入力してください',true);return}try{localStorage.setItem(KEY,v);smsg('保存しました。次の読み取りからClaudeを使います')}catch{smsg('保存できませんでした',true)}};
@@ -833,14 +970,14 @@ $('impF').onchange=async()=>{
   try{
     const j=JSON.parse(await f.text());const src=j&&j.items;
     if(!src||typeof src!=='object')throw 0;
-    let n=0;for(const k in src){const v=src[k];if(v&&typeof v.id==='string'&&typeof v.name==='string'){items[v.id]={...v,photo:typeof v.photo==='string'&&v.photo.startsWith('data:image/')?v.photo:''};n++}}
-    lsSave();render();smsg(`${n}件を読み込みました`);
+    let n=0;for(const k in src){const v=src[k];if(v&&typeof v.id==='string'&&typeof v.name==='string'){put({...v,photo:typeof v.photo==='string'&&v.photo.startsWith('data:image/')?v.photo:''});n++}}
+smsg(`${n}件を読み込みました`);
   }catch{smsg('このファイルは読み込めませんでした',true)}
   $('impF').value='';
 };
 
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
-items=lsLoad();render();setTimeout(()=>notify(false),1500);
+items=lsLoad();render();syncLabel();checkJoin();if(listId){flush();pull()}setTimeout(()=>notify(false),1500);
 }
 </script>
 </body>
